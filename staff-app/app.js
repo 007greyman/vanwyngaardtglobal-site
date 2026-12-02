@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 23;
+  const BUILD = 24;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -130,14 +130,14 @@
   const emptyDb = () => ({
     version: 2, staff: [], sites: [], shifts: [], entries: [], leave: [], incidents: [], occurrences: [],
     documents: [], docReads: [], messages: [], register: [], welfare: [], trainingDone: [], resetRequests: [], training: [], support: [], staffDocs: [], onboarding: [], receipts: [], positions: [],
-    session: null, onboarded: false,
+    session: null, onboarded: false, sync: { synced: {}, deleted: {} },
   });
   let db = load();
   function load() {
     let raw = null;
     try {
       raw = localStorage.getItem(STORE_KEY);
-      if (raw) { const saved = JSON.parse(raw); return migrate(Object.assign(emptyDb(), saved), saved); }
+      if (raw) { const saved = JSON.parse(raw); const d = migrate(Object.assign(emptyDb(), saved), saved); if (CLOUD && !saved.sync) legacySync(d); return d; }
     } catch (e) {
       // Never start over silently on top of real data: keep a copy so it can be restored.
       console.error('Could not load saved data', e);
@@ -148,7 +148,8 @@
   // Fill in fields added after data was first saved on a device.
   function migrate(d, saved = {}) {
     d.staff.forEach((s) => { if (s.licence === undefined) s.licence = ''; if (s.leaveAllowance === undefined) s.leaveAllowance = 28; if (!s.pin) s.pin = randomPin(); if (!s.compliance) s.compliance = {}; });
-    if (!saved.training) d.training = defaultTraining();
+    if (CLOUD) { /* training modules come from the database: never rebuild them here, or they would be sent over the server's */ }
+    else if (!saved.training) d.training = defaultTraining();
     else if ((saved.trainingVersion || 1) < 2) {
       // Replace the built-in modules with the current set; keep any a manager added.
       d.training = [...defaultTraining(), ...d.training.filter((t) => !/^v\d$/.test(t.id))];
@@ -165,8 +166,17 @@
     [...d.docReads, ...d.trainingDone].forEach((x) => { if (!x.id) x.id = uid(); });
     return d;
   }
-  function localSave() { try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); } catch (e) { toast('Could not save on this device'); } }
-  function save() { localSave(); if (CLOUD) cloudSchedulePush(); }
+  // The records and the list of what the server holds (db.sync) are written together in one go, so they
+  // can never disagree. If the device is full, uploaded files the server already has are left out: they
+  // come back with the next download, and a record missing on the device is never read as a deletion.
+  function localSave() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); return; } catch (e) { /* too big: try without the files */ }
+    try {
+      const unsent = (c) => (db[c] || []).filter((x) => !CLOUD || (db.sync.synced[c] || {})[x.id] !== rowHash(c, x));
+      localStorage.setItem(STORE_KEY, JSON.stringify({ ...db, staffDocs: unsent('staffDocs'), onboarding: unsent('onboarding') }));
+    } catch (e) { toast('Could not save on this device'); }
+  }
+  function save() { if (CLOUD) noteDeletes(); localSave(); if (CLOUD) cloudSchedulePush(); }
 
   async function seed() {
     if (db.staff.length) return;
@@ -883,7 +893,7 @@
   }
   function tickFor(m) {
     if (!CLOUD) return '';
-    const synced = cloud.synced.messages && cloud.synced.messages[m.id];
+    const synced = db.sync.synced.messages && db.sync.synced.messages[m.id];
     if (!synced) return '<span class="ticks" title="Sending">🕓</span>';
     const t = m.thread || 'all';
     const who = recipientsOf(t);
@@ -1833,14 +1843,53 @@
   // The copy in localStorage keeps the app usable offline; unsent changes are retried.
   const SYNCED = ['staff', 'sites', 'shifts', 'entries', 'leave', 'incidents', 'occurrences', 'documents',
     'docReads', 'messages', 'register', 'welfare', 'trainingDone', 'training', 'support', 'staffDocs', 'onboarding', 'receipts', 'positions'];
-  const SYNCED_KEY = STORE_KEY + '-synced';
-  const cloud = { sb: null, synced: {}, pushTimer: null, pushing: null, renderWanted: false, channel: null };
-  try { cloud.synced = JSON.parse(localStorage.getItem(SYNCED_KEY) || '{}'); } catch (e) { cloud.synced = {}; }
+  const cloud = { sb: null, known: {}, pushTimer: null, pushing: null, renderWanted: false, channel: null };
+  // Clock-ins, log entries and welfare checks made on this device are kept even if HQ changed the same record.
+  const LOCAL_WINS = ['entries', 'occurrences', 'welfare'];
+  remember();
+
+  const isNetworkError = (err) => !err?.code || /fetch|network|timeout/i.test(err.message || '');
 
   // Password hashes are only used on-device; Supabase handles passwords in cloud mode.
-  const rowData = (c, item) => { if (c !== 'staff') return item; const { salt, pwHash, ...rest } = item; return rest; };
-  const persistSynced = () => { try { localStorage.setItem(SYNCED_KEY, JSON.stringify(cloud.synced)); } catch (e) { /* cache only */ } };
-  const isNetworkError = (err) => !err?.code || /fetch|network|timeout/i.test(err.message || '');
+  function rowData(c, item) { if (c !== 'staff') return item; const { salt, pwHash, ...rest } = item; return rest; }
+  // Fingerprint of a record that does not depend on field order (the database returns fields re-ordered).
+  function canon(v) {
+    if (Array.isArray(v)) return '[' + v.map((x) => canon(x === undefined ? null : x)).join(',') + ']';
+    if (v && typeof v === 'object') return '{' + Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}';
+    return JSON.stringify(v);
+  }
+  function rowHash(c, item) {
+    const t = canon(rowData(c, item)); let a = 0xdeadbeef; let b = 0x41c6ce57;
+    for (let i = 0; i < t.length; i++) { const ch = t.charCodeAt(i); a = Math.imul(a ^ ch, 2654435761); b = Math.imul(b ^ ch, 1597334677); }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (b >>> 0).toString(36) + (a >>> 0).toString(36) + '.' + t.length;
+  }
+  // Data saved before build 24 has no trustworthy record of what was sent: treat it as a plain copy of the
+  // server (nothing to send, nothing to delete). Exception: someone's own onboarding form and uploads, which
+  // are offered again in case the server lost them.
+  function legacySync(d) {
+    const mine = (d.staff || []).find((x) => x.id === d.session);
+    const own = (c, x) => (c === 'staffDocs' || c === 'onboarding') && mine && !mine.isAdmin && (x.staffId === mine.id || x.id === 'onb-' + mine.id);
+    d.sync = { synced: {}, deleted: {} };
+    Object.keys(d).filter((c) => Array.isArray(d[c]) && c !== 'resetRequests').forEach((c) => {
+      d.sync.synced[c] = {};
+      d[c].forEach((x) => { if (x.id && !own(c, x)) d.sync.synced[c][x.id] = rowHash(c, x); });
+    });
+  }
+  // Which records are in memory now. A deletion is only ever recorded when one of these goes missing while
+  // the app is open and the user saves, never by comparing stored copies.
+  function remember() { SYNCED.forEach((c) => { cloud.known[c] = new Set((db[c] || []).map((x) => x.id)); }); }
+  function noteDeletes() {
+    SYNCED.forEach((c) => {
+      const now = new Set((db[c] || []).map((x) => x.id)); const synced = db.sync.synced[c] || {};
+      (cloud.known[c] || new Set()).forEach((id) => {
+        if (!now.has(id) && synced[id]) { (db.sync.deleted[c] = db.sync.deleted[c] || {})[id] = synced[id]; }
+      });
+      now.forEach((id) => { if (db.sync.deleted[c]) delete db.sync.deleted[c][id]; });
+      cloud.known[c] = now;
+    });
+  }
 
   async function cloudInit() {
     try {
@@ -1864,18 +1913,17 @@
     }
   }
 
-  // Rows that differ from what the server last confirmed.
+  // Rows that differ from what the server last confirmed, and rows the user deleted.
   function cloudChanges() {
     const upserts = []; const deletes = [];
     SYNCED.forEach((c) => {
-      const prev = cloud.synced[c] || {}; const seen = new Set();
+      const prev = db.sync.synced[c] || {};
       (db[c] || []).forEach((item) => {
         if (!item.id) item.id = uid();
-        seen.add(item.id);
-        const json = JSON.stringify(rowData(c, item));
-        if (prev[item.id] !== json) upserts.push({ c, id: item.id, json });
+        const hash = rowHash(c, item);
+        if (prev[item.id] !== hash) upserts.push({ c, id: item.id, hash, prev: prev[item.id], json: JSON.stringify(rowData(c, item)) });
       });
-      Object.keys(prev).forEach((id) => { if (!seen.has(id)) deletes.push({ c, id }); });
+      Object.entries(db.sync.deleted[c] || {}).forEach(([id, prevHash]) => deletes.push({ c, id, prev: prevHash }));
     });
     return { upserts, deletes };
   }
@@ -1889,38 +1937,55 @@
 
   async function cloudPush() {
     if (!cloud.sb || !db.session) return;
-    if (cloud.pushing) { await cloud.pushing; }
+    while (cloud.pushing) await cloud.pushing;
     cloud.pushing = (async () => {
-      const { upserts, deletes } = cloudChanges();
+      let { upserts, deletes } = cloudChanges();
       if (!upserts.length && !deletes.length) return;
-      let rejected = null;
+      const key = (r) => r.c + '/' + r.id; const rejected = new Set(); let message = '';
+      // Never write over, or delete, a record somebody else has changed since this device last saw it.
+      const check = [...upserts.filter((u) => u.prev && !LOCAL_WINS.includes(u.c)), ...deletes]; const server = {};
+      for (let i = 0; i < check.length; i += 100) {
+        const { data, error } = await cloud.sb.from('records').select('collection,id,data').in('id', check.slice(i, i + 100).map((r) => r.id));
+        if (error) return; // try again later
+        data.forEach((r) => { server[r.collection + '/' + r.id] = rowHash(r.collection, r.data); });
+      }
+      check.forEach((r) => {
+        const h = server[key(r)];
+        if (h === r.prev || h === r.hash) return; // unchanged on the server, or already as wanted (incl. already deleted)
+        rejected.add(key(r)); message = 'this was changed elsewhere. The latest version is now shown, please make your change again';
+      });
+      upserts = upserts.filter((r) => !rejected.has(key(r))); deletes = deletes.filter((r) => !rejected.has(key(r)));
       // Staff first, so a brand-new manager exists before the rest of their records.
       const order = (c) => (c === 'staff' ? 0 : 1);
       const byCollection = {};
       upserts.sort((a, b) => order(a.c) - order(b.c)).forEach((u) => { (byCollection[u.c] = byCollection[u.c] || []).push(u); });
+      let offline = false;
       for (const [c, rows] of Object.entries(byCollection)) {
         const { error } = await cloud.sb.from('records').upsert(rows.map((r) => ({ collection: c, id: r.id, data: JSON.parse(r.json) })));
-        if (error) { if (isNetworkError(error)) return; rejected = error; continue; }
-        cloud.synced[c] = cloud.synced[c] || {};
-        rows.forEach((r) => { cloud.synced[c][r.id] = r.json; });
+        if (error) { if (isNetworkError(error)) { offline = true; break; } message = error.message; rows.forEach((r) => rejected.add(key(r))); continue; }
+        db.sync.synced[c] = db.sync.synced[c] || {};
+        rows.forEach((r) => { db.sync.synced[c][r.id] = r.hash; });
       }
-      for (const d of deletes) {
+      for (const d of offline ? [] : deletes) {
         const { error } = await cloud.sb.from('records').delete().match({ collection: d.c, id: d.id });
-        if (error) { if (isNetworkError(error)) return; rejected = error; continue; }
-        delete cloud.synced[d.c][d.id];
+        if (error) { if (isNetworkError(error)) break; message = error.message; rejected.add(key(d)); continue; }
+        if (db.sync.synced[d.c]) delete db.sync.synced[d.c][d.id];
+        if (db.sync.deleted[d.c]) delete db.sync.deleted[d.c][d.id];
       }
-      persistSynced();
-      if (rejected) {
-        // The server refused a change (not allowed for this user): go back to the server's copy.
-        toast(`Not saved: ${rejected.message}`);
-        await cloudPull();
+      localSave();
+      if (rejected.size) {
+        // Refused, or out of date: go back to the server's copy of those records only.
+        toast(`Not saved: ${message}`);
+        await cloudPull(rejected);
         render();
       }
     })();
     try { await cloud.pushing; } finally { cloud.pushing = null; }
   }
 
-  async function cloudPull() {
+  // Download everything, keeping changes made here that the server has not received yet.
+  async function cloudPull(discard) {
+    if (!discard) while (cloud.pushing) await cloud.pushing;
     const all = Object.fromEntries(SYNCED.map((c) => [c, []]));
     for (let from = 0; ; from += 1000) {
       const { data, error } = await cloud.sb.from('records').select('collection,id,data').order('collection').order('id').range(from, from + 999);
@@ -1929,34 +1994,50 @@
       if (data.length < 1000) break;
     }
     SYNCED.forEach((c) => {
-      db[c] = all[c];
-      cloud.synced[c] = Object.fromEntries(all[c].map((x) => [x.id, JSON.stringify(x)]));
+      const prev = db.sync.synced[c] || {}; const gone = db.sync.deleted[c] || {}; const synced = {}; const deleted = {}; const out = [];
+      const local = new Map((db[c] || []).map((x) => [x.id, x])); const dropped = (id) => !!discard && discard.has(c + '/' + id);
+      all[c].forEach((row) => {
+        const h = rowHash(c, row); synced[row.id] = h;
+        const mine = local.get(row.id); local.delete(row.id);
+        if (gone[row.id] && gone[row.id] === h && !dropped(row.id)) { deleted[row.id] = h; return; }
+        const changedHere = mine && rowHash(c, mine) !== prev[row.id];
+        out.push(changedHere && !dropped(row.id) && (prev[row.id] === h || LOCAL_WINS.includes(c)) ? mine : row);
+      });
+      // Not on the server: keep it only if it was made here and never sent.
+      local.forEach((x, id) => { if (!prev[id] && !dropped(id)) out.push(x); });
+      db[c] = out; db.sync.synced[c] = synced; db.sync.deleted[c] = deleted;
     });
-    persistSynced(); localSave();
+    remember(); localSave();
   }
 
   function cloudSubscribe() {
     if (cloud.channel) return;
     cloud.channel = cloud.sb.channel('vwg-records')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, onRemoteChange)
-      .subscribe((status) => { const was = cloud.status; cloud.status = status; if (HQ && was !== status) requestRender(); });
+      .subscribe((status) => {
+        const was = cloud.status; cloud.status = status; if (HQ && was !== status) requestRender();
+        // Live updates missed while disconnected never arrive, so fetch everything again.
+        if (status === 'SUBSCRIBED' && was && was !== status) cloudPull().then(requestRender).catch(() => {});
+      });
   }
 
   function onRemoteChange(p) {
     const row = p.eventType === 'DELETE' ? p.old : p.new;
     const c = row?.collection; if (!SYNCED.includes(c)) return;
     const list = db[c]; const idx = list.findIndex((x) => x.id === row.id);
-    const synced = (cloud.synced[c] = cloud.synced[c] || {});
+    const synced = (db.sync.synced[c] = db.sync.synced[c] || {});
+    if (db.sync.deleted[c]?.[row.id]) return;
     // A change made on this phone that hasn't reached the server yet wins; it will be sent next.
-    if (idx >= 0 && JSON.stringify(rowData(c, list[idx])) !== synced[row.id]) return;
+    if (idx >= 0 && rowHash(c, list[idx]) !== synced[row.id]) return;
     if (p.eventType === 'DELETE') {
       if (idx >= 0) list.splice(idx, 1);
       delete synced[row.id];
     } else {
       if (idx >= 0) list[idx] = row.data; else list.push(row.data);
-      synced[row.id] = JSON.stringify(row.data);
+      synced[row.id] = rowHash(c, row.data);
     }
-    persistSynced(); localSave();
+    if (p.eventType === 'DELETE') cloud.known[c]?.delete(row.id); else cloud.known[c]?.add(row.id);
+    localSave();
     if (HQ && c === 'welfare') hqCheckAlerts();
     if (c === 'staff' && !me()?.active) { cloudSignOut('Your account has been deactivated.'); return; }
     requestRender();
@@ -1976,8 +2057,7 @@
 
   async function cloudAfterSignIn(email) {
     try {
-      await cloudPush();
-      await cloudPull();
+      await cloudPull(); // the server first; changes made here are kept and sent below
     } catch (e) {
       if (!db.staff.length) return 'Could not reach the server. Check your connection and try again.';
     }
@@ -1990,6 +2070,7 @@
     }
     db.session = u.id; localSave();
     cloudSubscribe();
+    try { await cloudPush(); } catch (e) { /* retried every 30 s */ }
     return null;
   }
 
@@ -2014,7 +2095,7 @@
     if (cloud.channel) { cloud.sb.removeChannel(cloud.channel); cloud.channel = null; }
     // Don't leave company data on a shared phone after signing out.
     db = Object.assign(emptyDb(), { onboarded: true });
-    cloud.synced = {}; persistSynced(); localSave();
+    remember(); localSave();
     ui.drawer = false; ui.stack = []; ui.route = CONFIG.startPage;
     render();
     if (message) toast(message);
@@ -2538,7 +2619,8 @@
         inp.onchange = async () => {
           try { const data = JSON.parse(await inp.files[0].text()); if (!Array.isArray(data.staff) || !Array.isArray(data.sites)) throw new Error('bad');
             const keep = me();
-            db = Object.assign(emptyDb(), data, { session: db.session, onboarded: true });
+            db = Object.assign(emptyDb(), data, { session: db.session, onboarded: true, sync: db.sync });
+            remember(); // a restore adds and updates records, it never deletes newer ones
             // Always keep the manager doing the restore, so they can't lock themselves out.
             let mine = db.staff.find((x) => x.email.toLowerCase() === keep.email.toLowerCase());
             if (!mine) { mine = keep; db.staff.push(keep); }
