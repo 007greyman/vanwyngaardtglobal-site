@@ -73,17 +73,28 @@ in the admin clock-in lists, and in the timesheet CSV export.
 
 In a direct message (or, except for chauffeurs, a site group) tap the **pin** next to the message box →
 **Share live location** for 15 minutes, 1 hour or 8 hours. The phone asks for location permission only then.
-A card appears in the conversation for both sides (and in the HQ console) with the name, **Live until HH:MM**,
-when it was last updated, the accuracy, and **Google Maps** / **Waze** links. The sender's phone sends its
+A card appears in the conversation for both sides (and in the HQ console) with the name, a small map (gold
+pulsing marker and accuracy circle while live; grey at the last known spot once ended), **Live until HH:MM**,
+when it was last updated, the accuracy, and **Google Maps** / **Waze** links. The marker glides to each new
+position and the map follows it. The card map doesn't catch scrolling, so the chat still scrolls over it; tap it
+(or **Expand**) for a full-screen map with zoom and drag, **Follow** on/off, **Recentre**, the same links and,
+for the sender, **Stop sharing**. The sender's phone sends its
 newest position about every 15 s while moving (only after moving more than 10 m) and about once a minute when
 still; only the newest point is kept, no trail. **Stop sharing** ends it; it also ends at the chosen time, at
 clock-out and at sign-out. After the end time the card shows **Live location ended** with the last known spot,
-even if the sender's phone is off. HQ's Live Overview lists everyone sharing right now and marks them
+even if the sender's phone is off. HQ's Live Overview shows everyone sharing right now on one map (one marker each; click a marker or **Full map**
+for the full-screen view), lists them, and marks them
 **📍 Sharing live** in *On shift now*. Phones pause web apps in the background or with the screen locked
 (iPhones especially), so the card asks the sender to keep the app open.
 
 Who can see it: the sender, managers, and the other person in the direct message (the site's team in a site
 group). Database setup: `supabase/live_location.sql`.
+
+Maps use [Leaflet](https://leafletjs.com) 1.9.4, kept in `vendor/leaflet/` (BSD-2 licence alongside; no CDN), loaded
+only when a live-location map is on screen. Map tiles are the standard OpenStreetMap tiles
+(`tile.openstreetmap.org`, "© OpenStreetMap contributors", no API key). They're fetched only while a map is open
+and aren't stored by the offline cache. If use grows a lot, move to a paid tile provider to stay within the
+OpenStreetMap tile usage policy.
 
 ## Demo logins
 

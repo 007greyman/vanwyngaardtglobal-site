@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 25;
+  const BUILD = 26;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -1044,6 +1044,7 @@
       <div class="live-name">${esc(staffById(s.staffId)?.name || 'Former staff')}</div>
       <div class="live-meta">${meta}</div>
       ${stale ? '<div class="live-warn">No update for a while: their phone may have paused the app.</div>' : ''}
+      ${g ? `<div class="live-map-wrap"><div class="live-map" data-share="${s.id}" role="img" aria-label="Map of ${esc(staffById(s.staffId)?.name || 'the')} ${on ? 'live' : 'last known'} location"></div><button class="live-expand" data-action="live-full" data-id="${s.id}" aria-label="Open full-screen map">⤢ Expand</button></div>` : ''}
       ${g ? `<div class="live-links">${liveLinks(g)}</div>` : ''}
       ${on && mine ? `<button class="btn btn-sm live-stop" data-action="live-stop" data-id="${s.id}">Stop sharing</button>
         <div class="live-note">${s.device === deviceId() ? 'Keep the app open for best updates.' : 'Being shared from your other device.'}</div>` : ''}
@@ -1054,10 +1055,152 @@
     liveRefreshAt = Date.now();
     document.querySelectorAll('.live-card[data-msg]').forEach((el) => {
       const m = db.messages.find((x) => x.id === el.dataset.msg); if (!m) return;
-      const html = liveCard(m); if (liveHtml.get(m.id) !== html) { liveHtml.set(m.id, html); el.outerHTML = html; }
+      const html = liveCard(m); if (liveHtml.get(m.id) === html) return;
+      liveHtml.set(m.id, html);
+      const keep = [...el.querySelectorAll('.live-map.lm-ready')]; el.outerHTML = html; lmRestore(keep);
     });
     document.querySelectorAll('.live-ago[data-t]').forEach((el) => { const t = liveAgo(el.dataset.t); if (el.textContent !== t) el.textContent = t; });
+    updateLiveMaps(); lfInfo();
+    if (document.querySelector('.live-map:not(.lm-ready):not(.lm-failed)')) mountLiveMaps();
   }
+  // ---------- Live location maps ----------
+  // Leaflet 1.9.4 is kept in vendor/leaflet (no CDN) and only loaded once a map is on screen, so start-up
+  // is not slowed. Tiles: OpenStreetMap standard tiles with the required attribution. Card maps don't
+  // capture scrolling or dragging (the chat still scrolls over them); tapping one opens a full-screen map.
+  const LM_GOLD = '#C4A36A'; const LM_GREY = '#8a8a8a';
+  let leafletP = null; let liveFull = null; const liveMapReg = new Set();
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve(window.L);
+    if (!leafletP) {
+      leafletP = new Promise((resolve, reject) => {
+        const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'vendor/leaflet/leaflet.css'; document.head.appendChild(css);
+        const js = document.createElement('script'); js.src = 'vendor/leaflet/leaflet.js';
+        js.onload = () => resolve(window.L); js.onerror = () => { leafletP = null; js.remove(); reject(new Error('map library')); };
+        document.head.appendChild(js);
+      });
+    }
+    return leafletP;
+  }
+  const lmIcon = (L, on) => L.divIcon({ className: 'lm-icon', html: `<div class="lm-pin ${on ? 'live' : 'ended'}"><i></i></div>`, iconSize: [22, 22], iconAnchor: [11, 11] });
+  const lmTiles = (L) => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' });
+  const lmCircleStyle = (on) => ({ color: on ? LM_GOLD : LM_GREY, fillColor: on ? LM_GOLD : LM_GREY, weight: 1, opacity: 0.9, fillOpacity: 0.15 });
+  function lmAdd(L, entry, s) {
+    const on = liveOn(s); const ll = [s.last.lat, s.last.lng];
+    const circle = L.circle(ll, { radius: Math.max(s.last.acc || 0, 1), interactive: false, ...lmCircleStyle(on) }).addTo(entry.map);
+    const marker = L.marker(ll, { icon: lmIcon(L, on), keyboard: false, interactive: entry.kind === 'multi', title: staffById(s.staffId)?.name || '' }).addTo(entry.map);
+    if (entry.kind === 'multi') marker.on('click', () => openLiveFull(s.id));
+    entry.items.set(s.id, { marker, circle, ll, on, raf: 0 });
+  }
+  function lmFit(entry, zoom = 16) {
+    const pts = [...entry.items.values()].map((x) => x.ll); if (!pts.length) return;
+    if (pts.length > 1) entry.map.fitBounds(pts, { padding: [36, 36], maxZoom: 16, animate: false });
+    else entry.map.setView(pts[0], zoom, { animate: false });
+  }
+  // Maps already drawn are moved into the redrawn page instead of being built again (no flicker, no re-download).
+  const lmKeep = () => [...document.querySelectorAll('#app .live-map.lm-ready')];
+  function lmRestore(old) {
+    old.forEach((m) => {
+      const sel = m.dataset.kind === 'multi' ? '#app .live-map[data-kind="multi"]:not(.lm-ready)' : `#app .live-map[data-share="${m.dataset.share}"]:not(.lm-ready)`;
+      const ph = document.querySelector(sel); if (ph) ph.replaceWith(m);
+    });
+    liveMapReg.forEach((e) => { if (document.body.contains(e.el)) e.map.invalidateSize(false); });
+  }
+  function lmPrune() { liveMapReg.forEach((e) => { if (!document.body.contains(e.el)) { e.items.forEach((it) => cancelAnimationFrame(it.raf)); e.map.remove(); liveMapReg.delete(e); } }); }
+  async function mountLiveMaps() {
+    lmPrune();
+    const els = [...document.querySelectorAll('.live-map:not(.lm-ready):not(.lm-failed)')]; if (!els.length) return;
+    let L;
+    try { L = await loadLeaflet(); } catch (e) {
+      els.forEach((el) => { el.classList.add('lm-failed'); el.innerHTML = '<span>Map not available offline. Use the links below.</span>'; });
+      return;
+    }
+    els.forEach((el) => {
+      if (el.classList.contains('lm-ready') || !document.body.contains(el)) return;
+      const kind = el.dataset.kind || 'card'; const full = kind === 'full';
+      const shares = kind === 'multi' ? db.liveShares.filter((x) => liveOn(x) && x.last) : [db.liveShares.find((x) => x.id === el.dataset.share)].filter((x) => x && x.last);
+      if (!shares.length) return;
+      el.classList.add('lm-ready');
+      const map = L.map(el, { zoomControl: full, attributionControl: true, dragging: full || kind === 'multi', touchZoom: full, scrollWheelZoom: full,
+        doubleClickZoom: full, boxZoom: false, keyboard: full, tap: false, maxZoom: 19 });
+      map.attributionControl.setPrefix(false);
+      lmTiles(L).addTo(map);
+      const entry = { el, map, kind, items: new Map(), follow: true };
+      shares.forEach((s) => lmAdd(L, entry, s));
+      lmFit(entry, full ? 17 : 16);
+      if (kind === 'card') map.on('click', () => openLiveFull(shares[0].id));
+      if (full) { map.on('dragstart', () => { entry.follow = false; lfTools(); }); if (liveFull) liveFull.entry = entry; }
+      liveMapReg.add(entry);
+    });
+  }
+  // Glide the marker to its new spot over about a second, and pan to follow.
+  function lmGlide(entry, it, to) {
+    const from = it.marker.getLatLng(); const t0 = performance.now(); it.ll = to; cancelAnimationFrame(it.raf);
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / 1000); const e = k < 0.5 ? 2 * k * k : 1 - ((-2 * k + 2) ** 2) / 2;
+      const ll = [from.lat + (to[0] - from.lat) * e, from.lng + (to[1] - from.lng) * e];
+      it.marker.setLatLng(ll); it.circle.setLatLng(ll);
+      if (k < 1) it.raf = requestAnimationFrame(step);
+    };
+    it.raf = requestAnimationFrame(step);
+    if (entry.follow && entry.kind !== 'multi') entry.map.panTo(to, { animate: true, duration: 1 });
+  }
+  function updateLiveMaps() {
+    if (!window.L) return;
+    lmPrune();
+    liveMapReg.forEach((entry) => {
+      if (entry.kind === 'multi') {
+        const now = db.liveShares.filter((x) => liveOn(x) && x.last); let changed = false;
+        entry.items.forEach((it, id) => { if (!now.some((x) => x.id === id)) { cancelAnimationFrame(it.raf); it.marker.remove(); it.circle.remove(); entry.items.delete(id); changed = true; } });
+        now.forEach((s) => { if (!entry.items.has(s.id)) { lmAdd(window.L, entry, s); changed = true; } });
+        if (changed) lmFit(entry);
+      }
+      entry.items.forEach((it, id) => {
+        const s = db.liveShares.find((x) => x.id === id); if (!s || !s.last) return;
+        const on = liveOn(s); const to = [s.last.lat, s.last.lng];
+        if (on !== it.on) { it.on = on; it.marker.setIcon(lmIcon(window.L, on)); it.circle.setStyle(lmCircleStyle(on)); }
+        it.circle.setRadius(Math.max(s.last.acc || 0, 1));
+        if (to[0] !== it.ll[0] || to[1] !== it.ll[1]) lmGlide(entry, it, to);
+      });
+    });
+  }
+  // Full-screen map: full interaction, follow / recentre, links, and Stop for the sender.
+  function openLiveFull(id) {
+    closeLiveFull();
+    const s = db.liveShares.find((x) => x.id === id); if (!s || !s.last) return;
+    const ov = document.createElement('div');
+    ov.className = 'live-full'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'Live location map');
+    ov.innerHTML = `<div class="lf-top"><button class="lf-btn" data-action="live-full-close" aria-label="Close map">✕ Close</button><b class="lf-title">${esc(staffById(s.staffId)?.name || 'Live location')}</b><span class="lf-spacer"></span></div>
+      <div class="lf-body"><div class="live-map lf-map" data-kind="full" data-share="${s.id}"></div><div class="lf-tools" id="lf-tools"></div></div>
+      <div class="lf-info" id="lf-info"></div>`;
+    document.body.appendChild(ov); document.body.classList.add('lf-open');
+    liveFull = { id, el: ov, entry: null };
+    lfTools(); lfInfo(); mountLiveMaps();
+  }
+  function closeLiveFull() {
+    if (!liveFull) return;
+    const e = liveFull.entry; if (e) { e.items.forEach((it) => cancelAnimationFrame(it.raf)); e.map.remove(); liveMapReg.delete(e); }
+    liveFull.el.remove(); liveFull = null; document.body.classList.remove('lf-open');
+  }
+  function lfTools() {
+    if (!liveFull) return; const follow = liveFull.entry ? liveFull.entry.follow : true;
+    liveFull.el.querySelector('#lf-tools').innerHTML = `<button class="lf-btn ${follow ? 'on' : ''}" data-action="live-follow" aria-pressed="${follow}">${follow ? '● Following' : '○ Follow'}</button><button class="lf-btn" data-action="live-recentre">⌖ Recentre</button>`;
+  }
+  function lfInfo() {
+    if (!liveFull) return;
+    const s = db.liveShares.find((x) => x.id === liveFull.id); if (!s) { closeLiveFull(); return; }
+    const on = liveOn(s); const g = s.last; const mine = s.staffId === db.session;
+    const html = `<div class="lf-status"><span class="lf-state ${on ? 'on' : ''}">${on ? 'Live location' : 'Live location ended'}</span>
+      ${on ? `Live until ${fmtTime(new Date(s.expiresAt))}` : `Ended ${fmtTime(new Date(liveEnd(s)))}`} · ${on ? 'updated' : 'last known spot'} <span class="live-ago" data-t="${g.t}">${liveAgo(g.t)}</span> · ±${g.acc} m · ${esc(liveWhere(s))}</div>
+      <div class="live-links">${liveLinks(g)}</div>
+      ${on && mine ? '<button class="btn btn-sm live-stop" data-action="live-stop" data-id="' + s.id + '">Stop sharing</button>' : ''}`;
+    const box = liveFull.el.querySelector('#lf-info'); if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
+  }
+  function lfRecentre(follow = true) {
+    const e = liveFull?.entry; if (!e) return; const it = [...e.items.values()][0]; if (!it) return;
+    e.follow = follow; e.map.setView(it.ll, Math.max(e.map.getZoom(), 15), { animate: true }); lfTools();
+  }
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && liveFull) closeLiveFull(); });
   function liveWhere(s) {
     if (s.thread.startsWith('site:')) return siteById(s.thread.slice(5))?.name || 'Site group';
     const other = s.thread.slice(3).split(':').filter((x) => x !== s.staffId).map((x) => staffById(x)?.name || 'Former staff');
@@ -2395,7 +2538,7 @@
     const liveNow = db.liveShares.filter((x) => liveOn(x)).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     const liveShareRows = liveNow.map((x) => {
       const s = staffById(x.staffId); const g = x.last; const stale = g && Date.now() - Date.parse(g.t) > 3 * 60000;
-      return `<tr><td>${who(s)}</td><td><button class="link" data-nav="thread" data-id="${esc(x.thread)}">${esc(liveWhere(x))}</button></td><td class="nw">${g ? `<span class="live-ago" data-t="${g.t}">${liveAgo(g.t)}</span>${stale ? ' <span class="status st-pending">No recent update</span>' : ''}<span class="sub">±${g.acc} m</span>` : '<span class="muted small">Waiting…</span>'}</td><td class="nw">${fmtTime(new Date(x.expiresAt))}</td><td class="nw">${g ? liveLinks(g) : ''}</td><td>${telLink(s)}</td></tr>`;
+      return `<tr><td>${who(s)}</td><td><button class="link" data-nav="thread" data-id="${esc(x.thread)}">${esc(liveWhere(x))}</button></td><td class="nw">${g ? `<span class="live-ago" data-t="${g.t}">${liveAgo(g.t)}</span>${stale ? ' <span class="status st-pending">No recent update</span>' : ''}<span class="sub">±${g.acc} m</span>` : '<span class="muted small">Waiting…</span>'}</td><td class="nw">${fmtTime(new Date(x.expiresAt))}</td><td class="nw">${g ? `<button class="link" data-action="live-full" data-id="${x.id}">Full map</button> · ${liveLinks(g)}` : ''}</td><td>${telLink(s)}</td></tr>`;
     });
     const noPos = db.sites.filter((x) => x.lat == null).length;
     const feed = db.occurrences.slice().sort((a, b) => b.time.localeCompare(a.time)).slice(0, 14).map((o) => { const s = staffById(o.staffId); const site = siteById(o.siteId); return `<li class="k-${o.kind}"><time>${fmtTime(new Date(o.time))}<span>${dmy(new Date(o.time)).slice(0, 5)}</span></time><div><b>${esc(o.text)}</b><span>${esc(s?.name || '')}${site ? ' · ' + esc(site.name) : ''}</span></div></li>`; }).join('');
@@ -2413,6 +2556,7 @@
         <section class="hq-panel span-3"><div class="hq-panel-head"><h2>On shift now</h2><span class="muted small">Welfare check every ${CONFIG.welfareMinutes} min</span></div>
           ${hqTable(['Staff', 'Site', 'Clocked in', 'Location', 'Worked', 'Last welfare', 'Status', 'Phone'], liveRows, 'Nobody is clocked in right now.')}</section>
         ${liveShareRows.length ? `<section class="hq-panel span-3 hq-live"><div class="hq-panel-head"><h2>📍 Live locations (${liveShareRows.length})</h2><span class="muted small">Shared in messages · updates about every 15 s while the sender's app is open</span></div>
+          <div class="live-map hq-live-map" data-kind="multi" role="img" aria-label="Map of everyone sharing a live location"></div>
           ${hqTable(['Staff', 'Shared in', 'Updated', 'Live until', 'Map', 'Phone'], liveShareRows, '')}</section>` : ''}
         <section class="hq-panel span-2"><div class="hq-panel-head"><h2>Not clocked in yet</h2><span class="muted small">Late after ${LATE_GRACE_MIN} min</span></div>
           ${hqTable(['Staff', 'Shift', 'Site', 'Status', 'Phone'], missRows, 'Everyone rostered so far is accounted for.')}</section>
@@ -2518,7 +2662,9 @@
     if (!u || !u.active || !u.isAdmin) { db.session = null; app.innerHTML = viewHqLogin(); bindLogin(); document.title = 'VWG HQ Console'; return; }
     if (!HQ_ROUTES.includes(ui.route)) ui.route = 'hq';
     const y = window.scrollY;
+    const keepMaps = lmKeep();
     app.innerHTML = hqShell((VIEWS[ui.route] || viewHq)());
+    lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
     window.scrollTo(0, y); // live refreshes keep your place; go() scrolls new pages to the top
     bindPage(); hqTooltips(); hqCheckAlerts(); syncLiveWatch();
     const n = helpAlerts().length; document.title = `${n ? `(${n}) HELP · ` : ''}VWG HQ Console`;
@@ -2541,7 +2687,9 @@
     if (!ui.landed) { ui.landed = true; if (ui.route === CONFIG.startPage && !u.isAdmin && isDriver()) ui.route = 'runsheet'; }
     // Deep link from a "brief ready" phone alert: index.html?open=briefs
     if (ui.openParam === undefined) { ui.openParam = new URLSearchParams(location.search).get('open') || ''; if (ui.openParam === 'briefs' && CLOUD) { ui.route = 'briefs'; ui.briefs = undefined; history.replaceState(null, '', location.pathname); } }
+    const keepMaps = lmKeep();
     app.innerHTML = (VIEWS[ui.route] || viewHome)() + (ui.drawer ? drawer() : '');
+    lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
     updateAppBadge(attention().total);
     setTimeout(updateDelivered, 0);
     if (openEntry(db.session)) startTracking(); else stopTracking();
@@ -2697,6 +2845,10 @@
       case 'open-drawer': ui.drawer = true; render(); break;
       case 'close-drawer': ui.drawer = false; render(); break;
       case 'back': back(); break;
+      case 'live-full': openLiveFull(id); break;
+      case 'live-full-close': closeLiveFull(); break;
+      case 'live-follow': if (liveFull?.entry) { if (liveFull.entry.follow) { liveFull.entry.follow = false; lfTools(); } else lfRecentre(true); } break;
+      case 'live-recentre': lfRecentre(liveFull?.entry?.follow ?? true); break;
       case 'live-share': sheetLiveShare(ui.params.id || 'all'); break;
       case 'live-go': closeSheet(); startLiveShare(ui.params.id || 'all', +btn.dataset.min); break;
       case 'live-stop': { const s = db.liveShares.find((x) => x.id === id); if (s && s.staffId === db.session && liveOn(s)) { stopLiveShare(s, 'stopped'); save(); syncLiveWatch(); refreshLiveCards(); if (HQ) render(); toast('Stopped sharing live location'); } break; }

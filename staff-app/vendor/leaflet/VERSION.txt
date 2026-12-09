@@ -1,0 +1,4 @@
+Leaflet 1.9.4 (https://leafletjs.com), BSD 2-Clause licence: see LICENSE.
+Unmodified copies of dist/leaflet.js, dist/leaflet.css and dist/images/* from the npm package
+leaflet@1.9.4 (tarball sha1 23fae724e282fa25745aff82ca4d394748db7d8d).
+Loaded by app.js only when a live-location map is on screen.
