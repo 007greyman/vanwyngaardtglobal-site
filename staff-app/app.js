@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 24;
+  const BUILD = 25;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -102,6 +102,7 @@
     qr: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 18v3"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
   };
 
   // The company logo (logo.png: transparent background, made for dark backgrounds).
@@ -129,7 +130,7 @@
   // ---------- Data ----------
   const emptyDb = () => ({
     version: 2, staff: [], sites: [], shifts: [], entries: [], leave: [], incidents: [], occurrences: [],
-    documents: [], docReads: [], messages: [], register: [], welfare: [], trainingDone: [], resetRequests: [], training: [], support: [], staffDocs: [], onboarding: [], receipts: [], positions: [],
+    documents: [], docReads: [], messages: [], register: [], welfare: [], trainingDone: [], resetRequests: [], training: [], support: [], staffDocs: [], onboarding: [], receipts: [], positions: [], liveShares: [],
     session: null, onboarded: false, sync: { synced: {}, deleted: {} },
   });
   let db = load();
@@ -736,9 +737,9 @@
     const list = db.messages.filter((m) => (m.thread || 'all') === id).sort((a, b) => a.time.localeCompare(b.time)).slice(-200);
     if (list.length) { markSeen('t:' + id, list[list.length - 1].time); markRead(id, list[list.length - 1].time); }
     return topbar(threadName(id), { left: 'back' }) + `<div class="page"><div class="chat" id="chat">
-      ${list.length ? list.map((m) => { const s = staffById(m.staffId); const mine = m.staffId === u.id; return `<div class="bubble ${mine ? 'me' : ''}" data-tick="${mine ? 1 : 0}">${mine || id.startsWith('dm:') ? '' : `<div class="who">${esc(s?.name || 'Former staff')}</div>`}${esc(m.text)}<div class="when">${fmtStamp(m.time)}${mine ? ' ' + tickFor(m) : ''}</div></div>`; }).join('') : '<div class="empty">No messages yet. Say hello!</div>'}
+      ${list.length ? list.map((m) => { const s = staffById(m.staffId); const mine = m.staffId === u.id; return `<div class="bubble ${mine ? 'me' : ''}${m.live ? ' live' : ''}" data-tick="${mine ? 1 : 0}">${mine || id.startsWith('dm:') ? '' : `<div class="who">${esc(s?.name || 'Former staff')}</div>`}${m.live ? liveCard(m) : esc(m.text)}<div class="when">${fmtStamp(m.time)}${mine ? ' ' + tickFor(m) : ''}</div></div>`; }).join('') : '<div class="empty">No messages yet. Say hello!</div>'}
     </div></div>
-    <form class="composer" id="composer"><input name="text" placeholder="Type a message" autocomplete="off" aria-label="Message"><button type="submit" aria-label="Send">${ic(I.send, 20)}</button></form>`;
+    <form class="composer" id="composer">${canShareLive(id) ? `<button type="button" class="composer-live" data-action="live-share" aria-label="Share live location" title="Share live location">${ic(I.pin, 20)}</button>` : ''}<input name="text" placeholder="Type a message" autocomplete="off" aria-label="Message"><button type="submit" aria-label="Send">${ic(I.send, 20)}</button></form>`;
   }
 
   // ---------- Electronic sign on register ----------
@@ -929,6 +930,139 @@
   }
   function stopTracking() { if (geoWatch !== null) { navigator.geolocation.clearWatch(geoWatch); geoWatch = null; lastPoint = null; } }
   const tracking = () => geoWatch !== null;
+
+  // ---------- Live location in a conversation (WhatsApp-style) ----------
+  // "Share live location" posts a card in the conversation and keeps liveShares/<id> up to date with the
+  // sender's newest position only (no trail). An update goes out at most every 15 s when the phone has moved
+  // more than 10 m, and about once a minute when it has not. Only the phone that started the share sends
+  // updates. Sharing stops when the sender taps Stop, at clock-out or sign-out, and at the chosen end time;
+  // a share past its end time shows as ended everywhere even if the sender's phone is off or the app closed.
+  // Who can see it: the sender, managers, and the other person in a direct message (or the site's team in a
+  // site group). See supabase/live_location.sql.
+  const LIVE_CHOICES = [[15, '15 minutes'], [60, '1 hour'], [480, '8 hours']];
+  const LIVE_MIN_MS = 15000; const LIVE_MAX_MS = 60000; const LIVE_MIN_M = 10;
+  let liveWatch = null; let liveTimer = null; let liveAsking = false; let liveRefreshAt = 0; const liveHtml = new Map();
+  function deviceId() {
+    try { let d = localStorage.getItem('vwg-device'); if (!d) { d = uid() + uid(); localStorage.setItem('vwg-device', d); } return d; } catch (e) { return 'device'; }
+  }
+  const liveOn = (s, now = Date.now()) => !!s && !s.stoppedAt && Date.parse(s.expiresAt) > now;
+  const liveEnd = (s) => s.stoppedAt && s.stoppedAt < s.expiresAt ? s.stoppedAt : s.expiresAt;
+  const myLiveShares = () => (db.session ? db.liveShares.filter((s) => s.staffId === db.session && liveOn(s)) : []);
+  const isChauffeur = (u = me()) => /^chauffeur/i.test(u?.role || '');
+  // Direct messages, and site groups for anyone but chauffeurs; never the company-wide "All Staff".
+  const canShareLive = (thread) => thread.startsWith('dm:') || (thread.startsWith('site:') && !isChauffeur());
+  function liveAgo(t) {
+    const m = Math.floor((Date.now() - Date.parse(t)) / 60000);
+    return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
+  }
+  // Keeps this phone's location watch running exactly while it has a share of its own going.
+  function syncLiveWatch() {
+    const mine = myLiveShares().filter((s) => s.device === deviceId());
+    if (mine.length && navigator.geolocation) {
+      if (liveWatch === null) liveWatch = navigator.geolocation.watchPosition(onLiveFix, onLiveError, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+      if (liveTimer === null) liveTimer = setInterval(liveHeartbeat, 5000);
+    } else {
+      if (liveWatch !== null) { navigator.geolocation.clearWatch(liveWatch); liveWatch = null; }
+      if (liveTimer !== null) { clearInterval(liveTimer); liveTimer = null; }
+    }
+  }
+  function onLiveFix(p) {
+    const now = Date.now();
+    const pt = { t: new Date(now).toISOString(), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy) };
+    let changed = false;
+    myLiveShares().filter((s) => s.device === deviceId()).forEach((s) => {
+      const age = s.last ? now - Date.parse(s.last.t) : Infinity;
+      if (age < LIVE_MIN_MS) return;
+      if (age < LIVE_MAX_MS && distM(s.last, pt) < LIVE_MIN_M) return;
+      s.last = pt; changed = true;
+    });
+    if (changed) { save(); refreshLiveCards(); }
+  }
+  function onLiveError(err) {
+    if (err && err.code === 1) { toast('Location is blocked for this app, so live location has stopped updating'); stopMyLiveShares('location blocked'); }
+  }
+  // Every 5 s: stop at the end time, and ask for a fresh fix if the watch has gone quiet for a minute
+  // (phones send nothing while standing still).
+  function liveHeartbeat() {
+    const mine = myLiveShares().filter((s) => s.device === deviceId());
+    if (!mine.length) { syncLiveWatch(); refreshLiveCards(); return; }
+    if (liveAsking || document.hidden) return;
+    if (mine.some((s) => !s.last || Date.now() - Date.parse(s.last.t) >= LIVE_MAX_MS)) {
+      liveAsking = true;
+      navigator.geolocation.getCurrentPosition((p) => { liveAsking = false; onLiveFix(p); }, () => { liveAsking = false; }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+    }
+  }
+  function stopLiveShare(s, reason) {
+    if (!liveOn(s)) return;
+    s.stoppedAt = new Date().toISOString(); s.stopReason = reason;
+  }
+  function stopMyLiveShares(reason) {
+    const mine = myLiveShares(); if (!mine.length) return;
+    mine.forEach((s) => stopLiveShare(s, reason)); save(); syncLiveWatch(); refreshLiveCards();
+  }
+  function sheetLiveShare(thread) {
+    if (!canShareLive(thread)) { toast('Live location can be shared in a direct message or your site group'); return; }
+    openSheet(`<h2>Share live location</h2>
+      <p class="muted" style="margin-top:0">${esc(threadName(thread))} and ${esc(CONFIG.shortName.replace(/ Staff$/, ''))} HQ managers will see where you are until you stop sharing or the time runs out.</p>
+      <div class="live-choices">${LIVE_CHOICES.map(([min, label]) => `<button class="btn btn-gold btn-block" data-action="live-go" data-min="${min}">${label}</button>`).join('')}</div>
+      <p class="small muted">Your phone will ask to allow location. Keep the app open for best updates: iPhones and most phones pause location when the app is in the background or the screen locks.</p>
+      <button class="btn btn-block" data-dismiss>Cancel</button>`);
+  }
+  async function startLiveShare(thread, minutes) {
+    if (!navigator.geolocation) { toast('This device cannot share its location'); return; }
+    if (!canShareLive(thread)) return;
+    toast('Finding your location…');
+    const fix = await new Promise((resolve) => navigator.geolocation.getCurrentPosition((p) => resolve({ p }), (err) => resolve({ err }), { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
+    if (fix.err) {
+      if (fix.err.code === 1) openSheet(`<h2>Location is blocked</h2><p>Live location needs permission to use this phone's location.</p>
+        <p class="small muted">iPhone: Settings › Privacy &amp; Security › Location Services › Safari Websites (or the browser you use) › While Using.<br>Android: tap the lock icon next to the address, or Settings › Apps › your browser › Permissions › Location.<br>Then come back and tap Share live location again.</p>
+        <button class="btn btn-gold btn-block" data-dismiss>OK</button>`);
+      else toast('Could not find your location. Move near a window or outside and try again.');
+      return;
+    }
+    const now = new Date(); const until = new Date(now.getTime() + minutes * 60000); const p = fix.p;
+    // One live location per person per conversation: a new one replaces the old.
+    myLiveShares().filter((s) => s.thread === thread).forEach((s) => stopLiveShare(s, 'replaced'));
+    const id = 'live-' + uid();
+    db.liveShares.push({ id, thread, staffId: db.session, device: deviceId(), startedAt: now.toISOString(), expiresAt: until.toISOString(), stoppedAt: null,
+      last: { t: now.toISOString(), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy) } });
+    // The text is what older versions of the app, the conversation list and search show.
+    db.messages.push({ id: uid(), thread, staffId: db.session, text: `📍 Live location until ${fmtTime(until)}`, live: id, time: now.toISOString() });
+    save(); render(); syncLiveWatch(); toast(`Sharing live location until ${fmtTime(until)}`);
+  }
+  const liveLinks = (g) => `<a class="link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&amp;query=${g.lat},${g.lng}">Google Maps</a> · <a class="link" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${g.lat},${g.lng}&amp;navigate=yes">Waze</a>`;
+  function liveCard(m) {
+    const s = db.liveShares.find((x) => x.id === m.live);
+    if (!s) return `<div class="live-card ended" data-live="${esc(m.live)}" data-msg="${esc(m.id)}"><div class="live-head"><span class="live-pin">📍</span><b>Live location</b></div><div class="live-meta">${esc(m.text.replace(/^📍\s*/, ''))} · not available on this device</div></div>`;
+    const on = liveOn(s); const g = s.last; const mine = s.staffId === db.session;
+    const stale = on && g && Date.now() - Date.parse(g.t) > 3 * 60000;
+    const meta = on
+      ? `Live until ${fmtTime(new Date(s.expiresAt))}${g ? ` · updated <span class="live-ago" data-t="${g.t}">${liveAgo(g.t)}</span> · ±${g.acc} m` : ''}`
+      : `Ended ${fmtTime(new Date(liveEnd(s)))}${g ? ` · last known spot <span class="live-ago" data-t="${g.t}">${liveAgo(g.t)}</span> · ±${g.acc} m` : ''}`;
+    return `<div class="live-card ${on ? 'on' : 'ended'}" data-live="${s.id}" data-msg="${esc(m.id)}">
+      <div class="live-head"><span class="live-pin">📍</span><b>${on ? 'Live location' : 'Live location ended'}</b>${on ? '<span class="live-dot" aria-hidden="true"></span>' : ''}</div>
+      <div class="live-name">${esc(staffById(s.staffId)?.name || 'Former staff')}</div>
+      <div class="live-meta">${meta}</div>
+      ${stale ? '<div class="live-warn">No update for a while: their phone may have paused the app.</div>' : ''}
+      ${g ? `<div class="live-links">${liveLinks(g)}</div>` : ''}
+      ${on && mine ? `<button class="btn btn-sm live-stop" data-action="live-stop" data-id="${s.id}">Stop sharing</button>
+        <div class="live-note">${s.device === deviceId() ? 'Keep the app open for best updates.' : 'Being shared from your other device.'}</div>` : ''}
+    </div>`;
+  }
+  // Redraw the cards (and "x min ago" labels) in place, without re-drawing the page under the reader.
+  function refreshLiveCards() {
+    liveRefreshAt = Date.now();
+    document.querySelectorAll('.live-card[data-msg]').forEach((el) => {
+      const m = db.messages.find((x) => x.id === el.dataset.msg); if (!m) return;
+      const html = liveCard(m); if (liveHtml.get(m.id) !== html) { liveHtml.set(m.id, html); el.outerHTML = html; }
+    });
+    document.querySelectorAll('.live-ago[data-t]').forEach((el) => { const t = liveAgo(el.dataset.t); if (el.textContent !== t) el.textContent = t; });
+  }
+  function liveWhere(s) {
+    if (s.thread.startsWith('site:')) return siteById(s.thread.slice(5))?.name || 'Site group';
+    const other = s.thread.slice(3).split(':').filter((x) => x !== s.staffId).map((x) => staffById(x)?.name || 'Former staff');
+    return 'Direct message with ' + (other.join(', ') || 'HQ');
+  }
 
   // ---------- Red dots: what needs this person's attention ----------
   // "Seen" times are kept on this device per person (a convenience, not a record).
@@ -1757,6 +1891,7 @@
     if (approval) e.approval = { ...approval, time: now };
     addOccurrence(`Clocked out · ${fmtDur(entryWorkedMs(e))} worked${approval ? ` · approved by ${approval.name}` : ''}`, 'clock', e.siteId);
     stopTracking();
+    myLiveShares().forEach((s) => stopLiveShare(s, 'clocked out')); syncLiveWatch();
     save(); ui.drawer = false; render(); toast(`Clocked out · ${fmtDur(entryWorkedMs(e))} worked · location off`);
   }
   function sheetClockOut() {
@@ -1842,7 +1977,7 @@
   // `records` table (see supabase/schema.sql), which also enforces who may change what.
   // The copy in localStorage keeps the app usable offline; unsent changes are retried.
   const SYNCED = ['staff', 'sites', 'shifts', 'entries', 'leave', 'incidents', 'occurrences', 'documents',
-    'docReads', 'messages', 'register', 'welfare', 'trainingDone', 'training', 'support', 'staffDocs', 'onboarding', 'receipts', 'positions'];
+    'docReads', 'messages', 'register', 'welfare', 'trainingDone', 'training', 'support', 'staffDocs', 'onboarding', 'receipts', 'positions', 'liveShares'];
   const cloud = { sb: null, known: {}, pushTimer: null, pushing: null, renderWanted: false, channel: null };
   // Clock-ins, log entries and welfare checks made on this device are kept even if HQ changed the same record.
   const LOCAL_WINS = ['entries', 'occurrences', 'welfare'];
@@ -2038,6 +2173,7 @@
     }
     if (p.eventType === 'DELETE') cloud.known[c]?.delete(row.id); else cloud.known[c]?.add(row.id);
     localSave();
+    if (c === 'liveShares') { syncLiveWatch(); if (p.eventType !== 'DELETE' && idx >= 0 && ui.route !== 'hq') { refreshLiveCards(); return; } }
     if (HQ && c === 'welfare') hqCheckAlerts();
     if (c === 'staff' && !me()?.active) { cloudSignOut('Your account has been deactivated.'); return; }
     requestRender();
@@ -2090,6 +2226,7 @@
   }
 
   async function cloudSignOut(message) {
+    myLiveShares().forEach((s) => stopLiveShare(s, 'signed out')); save();
     try { await cloudPush(); } catch (e) { /* best effort */ }
     try { await cloud.sb.auth.signOut(); } catch (e) { /* already signed out */ }
     if (cloud.channel) { cloud.sb.removeChannel(cloud.channel); cloud.channel = null; }
@@ -2233,7 +2370,7 @@
     const liveRows = t.live.map((e) => {
       const s = staffById(e.staffId); const site = siteById(e.siteId); const lw = lastWelfare(e.staffId);
       const state = onBreak(e) ? '<span class="status st-pending">On break</span>' : welfareDue(e.staffId) ? '<span class="status st-high">⚠ Welfare overdue</span>' : '<span class="status st-on-site">✓ On site</span>';
-      return `<tr><td>${who(s)}</td><td>${esc(site?.name || '—')}<span class="sub">${esc(site?.customer || '')}</span></td><td class="nw">${fmtTime(new Date(e.clockIn))}<span class="sub">${e.method !== 'app' ? e.method.toUpperCase() : 'App'}</span></td><td class="nw">${geoBadge(e) || '<span class="muted small">Waiting…</span>'}${(() => { const pos = db.positions.find((x) => x.entryId === e.id); return pos && pos.last ? `<span class="sub">Last ${fmtTime(new Date(pos.last.t))} · ${mapLink(pos.last)}</span>` : ''; })()}</td><td class="num">${fmtDur(entryWorkedMs(e))}</td><td>${lw ? fmtTime(new Date(lw.time)) : '<span class="muted">None yet</span>'}</td><td>${state}</td><td>${telLink(s)}</td></tr>`;
+      return `<tr><td>${who(s)}</td><td>${esc(site?.name || '—')}<span class="sub">${esc(site?.customer || '')}</span></td><td class="nw">${fmtTime(new Date(e.clockIn))}<span class="sub">${e.method !== 'app' ? e.method.toUpperCase() : 'App'}</span></td><td class="nw">${geoBadge(e) || '<span class="muted small">Waiting…</span>'}${(() => { const pos = db.positions.find((x) => x.entryId === e.id); return pos && pos.last ? `<span class="sub">Last ${fmtTime(new Date(pos.last.t))} · ${mapLink(pos.last)}</span>` : ''; })()}${db.liveShares.some((x) => x.staffId === e.staffId && liveOn(x)) ? '<span class="sub"><span class="live-badge">📍 Sharing live</span></span>' : ''}</td><td class="num">${fmtDur(entryWorkedMs(e))}</td><td>${lw ? fmtTime(new Date(lw.time)) : '<span class="muted">None yet</span>'}</td><td>${state}</td><td>${telLink(s)}</td></tr>`;
     });
     const missRows = [...t.late, ...t.due].map((s) => {
       const p = staffById(s.staffId); const site = siteById(s.siteId); const mins = Math.round((t.now - shiftStart(s)) / 60000);
@@ -2254,6 +2391,12 @@
       const s = staffById(e.staffId); const site = siteById(e.siteId); const cin = new Date(e.clockIn); const bad = (out) => ['off', 'none'].includes(geoCheck(e, out).state);
       return `<tr><td>${who(s)}</td><td class="nw">${DAYS[cin.getDay()].slice(0, 3)} ${dmy(cin)}</td><td>${esc(site?.name || '—')}</td><td>${fmtTime(cin)} ${bad(false) ? geoBadge(e) : '<span class="muted small">OK</span>'}</td><td>${e.clockOut ? `${fmtTime(new Date(e.clockOut))} ${bad(true) ? geoBadge(e, true) : '<span class="muted small">OK</span>'}` : '<span class="muted small">On shift</span>'}</td></tr>`;
     });
+    // Live locations shared in conversations right now (HQ sees every one; staff only their own conversations).
+    const liveNow = db.liveShares.filter((x) => liveOn(x)).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    const liveShareRows = liveNow.map((x) => {
+      const s = staffById(x.staffId); const g = x.last; const stale = g && Date.now() - Date.parse(g.t) > 3 * 60000;
+      return `<tr><td>${who(s)}</td><td><button class="link" data-nav="thread" data-id="${esc(x.thread)}">${esc(liveWhere(x))}</button></td><td class="nw">${g ? `<span class="live-ago" data-t="${g.t}">${liveAgo(g.t)}</span>${stale ? ' <span class="status st-pending">No recent update</span>' : ''}<span class="sub">±${g.acc} m</span>` : '<span class="muted small">Waiting…</span>'}</td><td class="nw">${fmtTime(new Date(x.expiresAt))}</td><td class="nw">${g ? liveLinks(g) : ''}</td><td>${telLink(s)}</td></tr>`;
+    });
     const noPos = db.sites.filter((x) => x.lat == null).length;
     const feed = db.occurrences.slice().sort((a, b) => b.time.localeCompare(a.time)).slice(0, 14).map((o) => { const s = staffById(o.staffId); const site = siteById(o.siteId); return `<li class="k-${o.kind}"><time>${fmtTime(new Date(o.time))}<span>${dmy(new Date(o.time)).slice(0, 5)}</span></time><div><b>${esc(o.text)}</b><span>${esc(s?.name || '')}${site ? ' · ' + esc(site.name) : ''}</span></div></li>`; }).join('');
 
@@ -2269,6 +2412,8 @@
       <div class="hq-grid">
         <section class="hq-panel span-3"><div class="hq-panel-head"><h2>On shift now</h2><span class="muted small">Welfare check every ${CONFIG.welfareMinutes} min</span></div>
           ${hqTable(['Staff', 'Site', 'Clocked in', 'Location', 'Worked', 'Last welfare', 'Status', 'Phone'], liveRows, 'Nobody is clocked in right now.')}</section>
+        ${liveShareRows.length ? `<section class="hq-panel span-3 hq-live"><div class="hq-panel-head"><h2>📍 Live locations (${liveShareRows.length})</h2><span class="muted small">Shared in messages · updates about every 15 s while the sender's app is open</span></div>
+          ${hqTable(['Staff', 'Shared in', 'Updated', 'Live until', 'Map', 'Phone'], liveShareRows, '')}</section>` : ''}
         <section class="hq-panel span-2"><div class="hq-panel-head"><h2>Not clocked in yet</h2><span class="muted small">Late after ${LATE_GRACE_MIN} min</span></div>
           ${hqTable(['Staff', 'Shift', 'Site', 'Status', 'Phone'], missRows, 'Everyone rostered so far is accounted for.')}</section>
         <section class="hq-panel"><div class="hq-panel-head"><h2>Sites now</h2><button class="link small" data-nav="hq-sites">Manage</button></div>
@@ -2375,7 +2520,7 @@
     const y = window.scrollY;
     app.innerHTML = hqShell((VIEWS[ui.route] || viewHq)());
     window.scrollTo(0, y); // live refreshes keep your place; go() scrolls new pages to the top
-    bindPage(); hqTooltips(); hqCheckAlerts();
+    bindPage(); hqTooltips(); hqCheckAlerts(); syncLiveWatch();
     const n = helpAlerts().length; document.title = `${n ? `(${n}) HELP · ` : ''}VWG HQ Console`;
     hq.refreshAt = Date.now() + 30000;
     ticker = setInterval(tick, 1000);
@@ -2400,11 +2545,13 @@
     updateAppBadge(attention().total);
     setTimeout(updateDelivered, 0);
     if (openEntry(db.session)) startTracking(); else stopTracking();
+    syncLiveWatch();
     if (CLOUD && ui.latestBrief === undefined) { ui.latestBrief = null; loadLatestBrief(); }
     bindPage();
     ticker = setInterval(tick, 1000);
   }
   function tick() {
+    if (Date.now() - liveRefreshAt > 5000) refreshLiveCards();
     if (CLOUD && cloud.renderWanted && !$('#sheet-root').children.length && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) { cloud.renderWanted = false; render(); return; }
     const t = $('#live-time'); if (t) t.textContent = fmtTime(new Date());
     // HQ: refresh worked times, late lists and welfare timers every 30 seconds.
@@ -2550,6 +2697,9 @@
       case 'open-drawer': ui.drawer = true; render(); break;
       case 'close-drawer': ui.drawer = false; render(); break;
       case 'back': back(); break;
+      case 'live-share': sheetLiveShare(ui.params.id || 'all'); break;
+      case 'live-go': closeSheet(); startLiveShare(ui.params.id || 'all', +btn.dataset.min); break;
+      case 'live-stop': { const s = db.liveShares.find((x) => x.id === id); if (s && s.staffId === db.session && liveOn(s)) { stopLiveShare(s, 'stopped'); save(); syncLiveWatch(); refreshLiveCards(); if (HQ) render(); toast('Stopped sharing live location'); } break; }
       case 'refresh': if (CLOUD && cloud.sb) { try { await cloudPush(); await cloudPull(); } catch (e) { toast('Offline — showing saved copy'); break; } } render(); toast('Updated'); break;
       case 'send-reset': { const st = staffById(id); if (!st || !cloud.sb) break; const { error } = await cloud.sb.auth.resetPasswordForEmail(st.email, { redirectTo: location.origin + location.pathname }); toast(error ? error.message : `Reset link sent to ${st.email}`); break; }
       case 'week-prev': ui.weekOffset--; render(); break;
@@ -2683,7 +2833,7 @@
       case 'push-on': try { btn.disabled = true; await pushOn(); toast('Alerts on. Sending a test…'); await pushTest(); closeSheet(); } catch (e) { toast(e.message); btn.disabled = false; } break;
       case 'push-test': try { const r = await pushTest(); toast(r && r.sent ? 'Test sent' : 'No device received it'); } catch (e) { toast(e.message); } break;
       case 'push-off': try { await pushOff(); closeSheet(); toast('Alerts off on this device'); } catch (e) { toast(e.message); } break;
-      case 'logout': if (CLOUD) { cloudSignOut(); break; } db.session = null; save(); ui.drawer = false; ui.stack = []; ui.route = CONFIG.startPage; render(); break;
+      case 'logout': if (CLOUD) { cloudSignOut(); break; } myLiveShares().forEach((s) => stopLiveShare(s, 'signed out')); db.session = null; save(); ui.drawer = false; ui.stack = []; ui.route = CONFIG.startPage; render(); break;
     }
   });
 

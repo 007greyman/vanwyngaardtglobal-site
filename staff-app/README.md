@@ -69,6 +69,22 @@ Give each site a **map position** (Admin → Sites: paste the numbers from Googl
 **⚠ No location**. These show in the HQ console (Location column and *Location checks, last 7 days*),
 in the admin clock-in lists, and in the timesheet CSV export.
 
+### Live location in messages
+
+In a direct message (or, except for chauffeurs, a site group) tap the **pin** next to the message box →
+**Share live location** for 15 minutes, 1 hour or 8 hours. The phone asks for location permission only then.
+A card appears in the conversation for both sides (and in the HQ console) with the name, **Live until HH:MM**,
+when it was last updated, the accuracy, and **Google Maps** / **Waze** links. The sender's phone sends its
+newest position about every 15 s while moving (only after moving more than 10 m) and about once a minute when
+still; only the newest point is kept, no trail. **Stop sharing** ends it; it also ends at the chosen time, at
+clock-out and at sign-out. After the end time the card shows **Live location ended** with the last known spot,
+even if the sender's phone is off. HQ's Live Overview lists everyone sharing right now and marks them
+**📍 Sharing live** in *On shift now*. Phones pause web apps in the background or with the screen locked
+(iPhones especially), so the card asks the sender to keep the app open.
+
+Who can see it: the sender, managers, and the other person in the direct message (the site's team in a site
+group). Database setup: `supabase/live_location.sql`.
+
 ## Demo logins
 
 These work in demo mode only. The password for all demo accounts is `Password1`.
