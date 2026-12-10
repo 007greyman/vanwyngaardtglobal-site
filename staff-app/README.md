@@ -79,8 +79,8 @@ when it was last updated, the accuracy, and **Google Maps** / **Waze** links. Th
 position and the map follows it. The card map doesn't catch scrolling, so the chat still scrolls over it; tap it
 (or **Expand**) for a full-screen map with zoom and drag, **Follow** on/off, **Recentre**, the same links and,
 for the sender, **Stop sharing**. The sender's phone sends its
-newest position about every 15 s while moving (only after moving more than 10 m) and about once a minute when
-still. The maps also draw a gold line of the route so far (the last 240 points of that share only); the route is
+newest position about every 5 s while moving (only after moving more than 5 m) and about once a minute when
+still. The maps also draw a blue line of the route so far (a point at most every 10 s or 50 m, the last 240 points of that share only); the route is
 emptied as soon as the share stops or runs out, so nobody's route is kept after sharing ends. While a phone is
 sharing it keeps its screen awake (Screen Wake Lock, where the browser supports it), because a web app gets no
 location once the phone locks; the sender's card says to keep the app open on screen. **Stop sharing** ends it; it also ends at the chosen time, at

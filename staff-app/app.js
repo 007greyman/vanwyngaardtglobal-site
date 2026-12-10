@@ -937,13 +937,15 @@
   // only, drawn as a line on the maps). The trail is emptied as soon as the share stops or runs out, so a
   // person's route is not kept after sharing ends. While this phone is sharing, the screen is kept awake
   // (Screen Wake Lock, where the browser has it): web apps get no location once the phone locks.
-  // An update goes out at most every 15 s when the phone has moved more than 10 m, and about once a minute when it has not. Only the phone that started the share sends
+  // An update goes out at most every 5 s when the phone has moved more than 5 m, and about once a minute when it has not. Only the phone that started the share sends
   // updates. Sharing stops when the sender taps Stop, at clock-out or sign-out, and at the chosen end time;
   // a share past its end time shows as ended everywhere even if the sender's phone is off or the app closed.
   // Who can see it: the sender, managers, and the other person in a direct message (or the site's team in a
   // site group). See supabase/live_location.sql.
   const LIVE_CHOICES = [[15, '15 minutes'], [60, '1 hour'], [480, '8 hours']];
-  const LIVE_MIN_MS = 15000; const LIVE_MAX_MS = 60000; const LIVE_MIN_M = 10; const LIVE_TRAIL_MAX = 240;
+  const LIVE_MIN_MS = 5000; const LIVE_MAX_MS = 60000; const LIVE_MIN_M = 5; const LIVE_TRAIL_MAX = 240;
+  // The dot moves every 5 s; the trail keeps a point at most every 10 s (or after 50 m) so a share's record stays small.
+  const LIVE_TRAIL_MS = 10000; const LIVE_TRAIL_M = 50;
   let liveWatch = null; let liveTimer = null; let liveAsking = false; let liveRefreshAt = 0; const liveHtml = new Map();
   function deviceId() {
     try { let d = localStorage.getItem('vwg-device'); if (!d) { d = uid() + uid(); localStorage.setItem('vwg-device', d); } return d; } catch (e) { return 'device'; }
@@ -962,7 +964,7 @@
     liveClearTrails();
     const mine = myLiveShares().filter((s) => s.device === deviceId());
     if (mine.length && navigator.geolocation) {
-      if (liveWatch === null) liveWatch = navigator.geolocation.watchPosition(onLiveFix, onLiveError, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+      if (liveWatch === null) liveWatch = navigator.geolocation.watchPosition(onLiveFix, onLiveError, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
       if (liveTimer === null) liveTimer = setInterval(liveHeartbeat, 5000);
       liveWake(true);
     } else {
@@ -1009,7 +1011,8 @@
       if (age < LIVE_MAX_MS && distM(s.last, pt) < LIVE_MIN_M) return;
       s.last = pt; changed = true;
       const tr = (Array.isArray(s.trail) ? s.trail : []).filter((x) => x.t >= s.startedAt);
-      tr.push({ t: pt.t, lat: pt.lat, lng: pt.lng });
+      const lt = tr[tr.length - 1];
+      if (!lt || now - Date.parse(lt.t) >= LIVE_TRAIL_MS || distM(lt, pt) >= LIVE_TRAIL_M) tr.push({ t: pt.t, lat: pt.lat, lng: pt.lng });
       s.trail = tr.slice(-LIVE_TRAIL_MAX);
     });
     if (changed) { save(); refreshLiveCards(); }
@@ -1104,7 +1107,7 @@
   // Leaflet 1.9.4 is kept in vendor/leaflet (no CDN) and only loaded once a map is on screen, so start-up
   // is not slowed. Tiles: OpenStreetMap standard tiles with the required attribution. Card maps don't
   // capture scrolling or dragging (the chat still scrolls over them); tapping one opens a full-screen map.
-  const LM_GOLD = '#C4A36A'; const LM_GREY = '#8a8a8a';
+  const LM_GOLD = '#C4A36A'; const LM_GREY = '#8a8a8a'; const LM_BLUE = '#1E88E5';
   let leafletP = null; let liveFull = null; const liveMapReg = new Set();
   function loadLeaflet() {
     if (window.L) return Promise.resolve(window.L);
@@ -1126,7 +1129,7 @@
   function lmAdd(L, entry, s) {
     const on = liveOn(s); const ll = [s.last.lat, s.last.lng];
     const tll = lmTrailLL(s);
-    const trail = L.polyline(tll, { color: LM_GOLD, weight: 3, opacity: 0.75, lineCap: 'round', lineJoin: 'round', interactive: false, className: 'lm-trail' }).addTo(entry.map);
+    const trail = L.polyline(tll, { color: LM_BLUE, weight: 3, opacity: 0.75, lineCap: 'round', lineJoin: 'round', interactive: false, className: 'lm-trail' }).addTo(entry.map);
     const circle = L.circle(ll, { radius: Math.max(s.last.acc || 0, 1), interactive: false, ...lmCircleStyle(on) }).addTo(entry.map);
     const marker = L.marker(ll, { icon: lmIcon(L, on), keyboard: false, interactive: entry.kind === 'multi', title: staffById(s.staffId)?.name || '' }).addTo(entry.map);
     if (entry.kind === 'multi') marker.on('click', () => openLiveFull(s.id));
@@ -2597,7 +2600,7 @@
       <div class="hq-grid">
         <section class="hq-panel span-3"><div class="hq-panel-head"><h2>On shift now</h2><span class="muted small">Welfare check every ${CONFIG.welfareMinutes} min</span></div>
           ${hqTable(['Staff', 'Site', 'Clocked in', 'Location', 'Worked', 'Last welfare', 'Status', 'Phone'], liveRows, 'Nobody is clocked in right now.')}</section>
-        ${liveShareRows.length ? `<section class="hq-panel span-3 hq-live"><div class="hq-panel-head"><h2>📍 Live locations (${liveShareRows.length})</h2><span class="muted small">Shared in messages · updates about every 15 s while the sender's app is open</span></div>
+        ${liveShareRows.length ? `<section class="hq-panel span-3 hq-live"><div class="hq-panel-head"><h2>📍 Live locations (${liveShareRows.length})</h2><span class="muted small">Shared in messages · updates about every 5 s while the sender's app is open</span></div>
           <div class="live-map hq-live-map" data-kind="multi" role="img" aria-label="Map of everyone sharing a live location"></div>
           ${hqTable(['Staff', 'Shared in', 'Updated', 'Live until', 'Map', 'Phone'], liveShareRows, '')}</section>` : ''}
         <section class="hq-panel span-2"><div class="hq-panel-head"><h2>Not clocked in yet</h2><span class="muted small">Late after ${LATE_GRACE_MIN} min</span></div>
