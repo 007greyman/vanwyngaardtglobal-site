@@ -90,6 +90,13 @@ for the full-screen view), lists them, and marks them
 **📍 Sharing live** in *On shift now*. Phones pause web apps in the background or with the screen locked
 (iPhones especially), so the card asks the sender to keep the app open.
 
+**Android app (build 29):** the same app is also built as an installable Android app (`../native/`, Capacitor).
+There, sharing runs a location service with a notification ("VWG Staff is sharing your live location", with the
+end time), so positions keep coming with the screen locked or the app in the background. The fixes go through the
+same rules (15 s / 10 m / about once a minute, trail, end time, stop on Stop, clock-out and sign-out), and each new
+position is sent to the server at once. The service only runs while a share is on, never just because the app
+was opened; location (and notification) permission is asked for when a share starts. In a browser nothing changes.
+
 Who can see it: the sender, managers, and the other person in the direct message (the site's team in a site
 group). Database setup: `supabase/live_location.sql`.
 

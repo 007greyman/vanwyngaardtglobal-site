@@ -1,0 +1,14 @@
+# Installed packages and the copy of ../staff-app made at build time
+node_modules/
+www/
+
+# Build outputs (also covered by android/.gitignore and ios/.gitignore)
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+ios/App/CapApp-SPM/symlinks/

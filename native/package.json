@@ -1,0 +1,22 @@
+{
+  "name": "vwg-staff-native",
+  "version": "1.0.0",
+  "private": true,
+  "description": "VWG Staff native app shell (Capacitor). Bundles ../staff-app for Android (iOS later).",
+  "license": "UNLICENSED",
+  "scripts": {
+    "copy-web": "node scripts/copy-web.mjs",
+    "sync": "node scripts/copy-web.mjs && cap sync android",
+    "apk": "node scripts/copy-web.mjs && cap sync android && cd android && gradlew.bat assembleDebug",
+    "sync:ios": "node scripts/copy-web.mjs && cap sync ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/ios": "^9.1.1",
+    "@capgo/background-geolocation": "^9.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.1"
+  }
+}
