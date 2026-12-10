@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 28;
+  const BUILD = 29;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -732,12 +732,22 @@
         <div class="small muted">${t.last ? fmtTime(new Date(t.last.time)) : ''}</div></button>`).join('')}</div>
     </div>`;
   }
+  // WhatsApp-style day headers in a conversation: Today, Yesterday, the weekday for the last week, then the date.
+  function chatDay(iso) {
+    const d = new Date(iso); const day = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const now = new Date(); const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diff = Math.round((today - day) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    if (diff > 1 && diff < 7) return d.toLocaleDateString('en-GB', { weekday: 'long' });
+    return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'long', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  }
   function viewThread() {
     const u = me(); const id = ui.params.id || 'all';
     const list = db.messages.filter((m) => (m.thread || 'all') === id).sort((a, b) => a.time.localeCompare(b.time)).slice(-200);
     if (list.length) { markSeen('t:' + id, list[list.length - 1].time); markRead(id, list[list.length - 1].time); }
     return topbar(threadName(id), { left: 'back' }) + `<div class="page"><div class="chat" id="chat">
-      ${list.length ? list.map((m) => { const s = staffById(m.staffId); const mine = m.staffId === u.id; return `<div class="bubble ${mine ? 'me' : ''}${m.live ? ' live' : ''}" data-tick="${mine ? 1 : 0}">${mine || id.startsWith('dm:') ? '' : `<div class="who">${esc(s?.name || 'Former staff')}</div>`}${m.live ? liveCard(m) : esc(m.text)}<div class="when">${fmtStamp(m.time)}${mine ? ' ' + tickFor(m) : ''}</div></div>`; }).join('') : '<div class="empty">No messages yet. Say hello!</div>'}
+      ${list.length ? list.map((m, i) => { const s = staffById(m.staffId); const mine = m.staffId === u.id; const day = chatDay(m.time); const sep = i === 0 || chatDay(list[i - 1].time) !== day ? `<div class="day-sep"><span>${day}</span></div>` : ''; return sep + `<div class="bubble ${mine ? 'me' : ''}${m.live ? ' live' : ''}" data-tick="${mine ? 1 : 0}">${mine || id.startsWith('dm:') ? '' : `<div class="who">${esc(s?.name || 'Former staff')}</div>`}${m.live ? liveCard(m) : esc(m.text)}<div class="when">${fmtTime(new Date(m.time))}${mine ? ' ' + tickFor(m) : ''}</div></div>`; }).join('') : '<div class="empty">No messages yet. Say hello!</div>'}
     </div></div>
     <form class="composer" id="composer">${canShareLive(id) ? `<button type="button" class="composer-live" data-action="live-share" aria-label="Share live location" title="Share live location">${ic(I.pin, 20)}</button>` : ''}<input name="text" placeholder="Type a message" autocomplete="off" aria-label="Message"><button type="submit" aria-label="Send">${ic(I.send, 20)}</button></form>`;
   }
