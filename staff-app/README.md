@@ -80,7 +80,10 @@ position and the map follows it. The card map doesn't catch scrolling, so the ch
 (or **Expand**) for a full-screen map with zoom and drag, **Follow** on/off, **Recentre**, the same links and,
 for the sender, **Stop sharing**. The sender's phone sends its
 newest position about every 15 s while moving (only after moving more than 10 m) and about once a minute when
-still; only the newest point is kept, no trail. **Stop sharing** ends it; it also ends at the chosen time, at
+still. The maps also draw a gold line of the route so far (the last 240 points of that share only); the route is
+emptied as soon as the share stops or runs out, so nobody's route is kept after sharing ends. While a phone is
+sharing it keeps its screen awake (Screen Wake Lock, where the browser supports it), because a web app gets no
+location once the phone locks; the sender's card says to keep the app open on screen. **Stop sharing** ends it; it also ends at the chosen time, at
 clock-out and at sign-out. After the end time the card shows **Live location ended** with the last known spot,
 even if the sender's phone is off. HQ's Live Overview shows everyone sharing right now on one map (one marker each; click a marker or **Full map**
 for the full-screen view), lists them, and marks them

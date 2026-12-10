@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 26;
+  const BUILD = 27;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -933,14 +933,17 @@
 
   // ---------- Live location in a conversation (WhatsApp-style) ----------
   // "Share live location" posts a card in the conversation and keeps liveShares/<id> up to date with the
-  // sender's newest position only (no trail). An update goes out at most every 15 s when the phone has moved
-  // more than 10 m, and about once a minute when it has not. Only the phone that started the share sends
+  // sender's newest position, plus a short route trail (s.trail, the last LIVE_TRAIL_MAX points of this share
+  // only, drawn as a line on the maps). The trail is emptied as soon as the share stops or runs out, so a
+  // person's route is not kept after sharing ends. While this phone is sharing, the screen is kept awake
+  // (Screen Wake Lock, where the browser has it): web apps get no location once the phone locks.
+  // An update goes out at most every 15 s when the phone has moved more than 10 m, and about once a minute when it has not. Only the phone that started the share sends
   // updates. Sharing stops when the sender taps Stop, at clock-out or sign-out, and at the chosen end time;
   // a share past its end time shows as ended everywhere even if the sender's phone is off or the app closed.
   // Who can see it: the sender, managers, and the other person in a direct message (or the site's team in a
   // site group). See supabase/live_location.sql.
   const LIVE_CHOICES = [[15, '15 minutes'], [60, '1 hour'], [480, '8 hours']];
-  const LIVE_MIN_MS = 15000; const LIVE_MAX_MS = 60000; const LIVE_MIN_M = 10;
+  const LIVE_MIN_MS = 15000; const LIVE_MAX_MS = 60000; const LIVE_MIN_M = 10; const LIVE_TRAIL_MAX = 240;
   let liveWatch = null; let liveTimer = null; let liveAsking = false; let liveRefreshAt = 0; const liveHtml = new Map();
   function deviceId() {
     try { let d = localStorage.getItem('vwg-device'); if (!d) { d = uid() + uid(); localStorage.setItem('vwg-device', d); } return d; } catch (e) { return 'device'; }
@@ -955,17 +958,48 @@
     const m = Math.floor((Date.now() - Date.parse(t)) / 60000);
     return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
   }
-  // Keeps this phone's location watch running exactly while it has a share of its own going.
+  // Keeps this phone's location watch (and screen wake lock) running exactly while it has a share of its own going.
   function syncLiveWatch() {
+    liveClearTrails();
     const mine = myLiveShares().filter((s) => s.device === deviceId());
     if (mine.length && navigator.geolocation) {
       if (liveWatch === null) liveWatch = navigator.geolocation.watchPosition(onLiveFix, onLiveError, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
       if (liveTimer === null) liveTimer = setInterval(liveHeartbeat, 5000);
+      liveWake(true);
     } else {
       if (liveWatch !== null) { navigator.geolocation.clearWatch(liveWatch); liveWatch = null; }
       if (liveTimer !== null) { clearInterval(liveTimer); liveTimer = null; }
+      liveWake(false);
     }
   }
+  // Screen Wake Lock: keep the screen on while this phone is sharing. Browsers drop the lock whenever the page
+  // is hidden, so it is asked for again when the app comes back on screen. No support: nothing happens.
+  let wakeLock = null; let wakeWant = false; let wakeAsking = false;
+  const wakeSupported = () => !!(navigator.wakeLock && typeof navigator.wakeLock.request === 'function');
+  async function liveWake(want) {
+    wakeWant = want;
+    if (!wakeSupported()) return;
+    if (!want) { const l = wakeLock; wakeLock = null; if (l) l.release().catch(() => {}); return; }
+    if (wakeLock || wakeAsking || document.hidden) return;
+    wakeAsking = true;
+    try {
+      const l = await navigator.wakeLock.request('screen');
+      if (!wakeWant) { l.release().catch(() => {}); return; }
+      wakeLock = l;
+      l.addEventListener('release', () => { if (wakeLock === l) wakeLock = null; });
+    } catch (e) { /* refused (battery saver, page not visible): sharing carries on while the screen is on */ } finally { wakeAsking = false; }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && wakeWant) liveWake(true); });
+  // Privacy: a share that has stopped or run out keeps no route. Only the sender can change the record, so
+  // each of the sender's devices empties its own ended shares' trails.
+  function liveClearTrails() {
+    if (!db.session) return;
+    let changed = false;
+    db.liveShares.forEach((s) => { if (s.staffId === db.session && !liveOn(s) && s.trail && s.trail.length) { s.trail = []; changed = true; } });
+    if (changed) save();
+  }
+  // Points of this share to draw as a route (none once it has ended).
+  const liveTrail = (s) => (liveOn(s) && Array.isArray(s.trail) ? s.trail.filter((x) => x.t >= s.startedAt) : []);
   function onLiveFix(p) {
     const now = Date.now();
     const pt = { t: new Date(now).toISOString(), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy) };
@@ -975,6 +1009,9 @@
       if (age < LIVE_MIN_MS) return;
       if (age < LIVE_MAX_MS && distM(s.last, pt) < LIVE_MIN_M) return;
       s.last = pt; changed = true;
+      const tr = (Array.isArray(s.trail) ? s.trail : []).filter((x) => x.t >= s.startedAt);
+      tr.push({ t: pt.t, lat: pt.lat, lng: pt.lng });
+      s.trail = tr.slice(-LIVE_TRAIL_MAX);
     });
     if (changed) { save(); refreshLiveCards(); }
   }
@@ -994,7 +1031,7 @@
   }
   function stopLiveShare(s, reason) {
     if (!liveOn(s)) return;
-    s.stoppedAt = new Date().toISOString(); s.stopReason = reason;
+    s.stoppedAt = new Date().toISOString(); s.stopReason = reason; s.trail = [];
   }
   function stopMyLiveShares(reason) {
     const mine = myLiveShares(); if (!mine.length) return;
@@ -1024,8 +1061,9 @@
     // One live location per person per conversation: a new one replaces the old.
     myLiveShares().filter((s) => s.thread === thread).forEach((s) => stopLiveShare(s, 'replaced'));
     const id = 'live-' + uid();
+    const first = { t: now.toISOString(), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy) };
     db.liveShares.push({ id, thread, staffId: db.session, device: deviceId(), startedAt: now.toISOString(), expiresAt: until.toISOString(), stoppedAt: null,
-      last: { t: now.toISOString(), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy) } });
+      last: first, trail: [{ t: first.t, lat: first.lat, lng: first.lng }] });
     // The text is what older versions of the app, the conversation list and search show.
     db.messages.push({ id: uid(), thread, staffId: db.session, text: `📍 Live location until ${fmtTime(until)}`, live: id, time: now.toISOString() });
     save(); render(); syncLiveWatch(); toast(`Sharing live location until ${fmtTime(until)}`);
@@ -1047,7 +1085,7 @@
       ${g ? `<div class="live-map-wrap"><div class="live-map" data-share="${s.id}" role="img" aria-label="Map of ${esc(staffById(s.staffId)?.name || 'the')} ${on ? 'live' : 'last known'} location"></div><button class="live-expand" data-action="live-full" data-id="${s.id}" aria-label="Open full-screen map">⤢ Expand</button></div>` : ''}
       ${g ? `<div class="live-links">${liveLinks(g)}</div>` : ''}
       ${on && mine ? `<button class="btn btn-sm live-stop" data-action="live-stop" data-id="${s.id}">Stop sharing</button>
-        <div class="live-note">${s.device === deviceId() ? 'Keep the app open for best updates.' : 'Being shared from your other device.'}</div>` : ''}
+        <div class="live-note">${s.device === deviceId() ? 'Keep the app open on screen so your location keeps updating.' : 'Being shared from your other device.'}</div>` : ''}
     </div>`;
   }
   // Redraw the cards (and "x min ago" labels) in place, without re-drawing the page under the reader.
@@ -1085,12 +1123,15 @@
   const lmTiles = (L) => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' });
   const lmCircleStyle = (on) => ({ color: on ? LM_GOLD : LM_GREY, fillColor: on ? LM_GOLD : LM_GREY, weight: 1, opacity: 0.9, fillOpacity: 0.15 });
+  const lmTrailLL = (s) => liveTrail(s).map((x) => [x.lat, x.lng]);
   function lmAdd(L, entry, s) {
     const on = liveOn(s); const ll = [s.last.lat, s.last.lng];
+    const tll = lmTrailLL(s);
+    const trail = L.polyline(tll, { color: LM_GOLD, weight: 3, opacity: 0.75, lineCap: 'round', lineJoin: 'round', interactive: false, className: 'lm-trail' }).addTo(entry.map);
     const circle = L.circle(ll, { radius: Math.max(s.last.acc || 0, 1), interactive: false, ...lmCircleStyle(on) }).addTo(entry.map);
     const marker = L.marker(ll, { icon: lmIcon(L, on), keyboard: false, interactive: entry.kind === 'multi', title: staffById(s.staffId)?.name || '' }).addTo(entry.map);
     if (entry.kind === 'multi') marker.on('click', () => openLiveFull(s.id));
-    entry.items.set(s.id, { marker, circle, ll, on, raf: 0 });
+    entry.items.set(s.id, { marker, circle, trail, tkey: tll.join(';'), ll, on, raf: 0 });
   }
   function lmFit(entry, zoom = 16) {
     const pts = [...entry.items.values()].map((x) => x.ll); if (!pts.length) return;
@@ -1151,7 +1192,7 @@
     liveMapReg.forEach((entry) => {
       if (entry.kind === 'multi') {
         const now = db.liveShares.filter((x) => liveOn(x) && x.last); let changed = false;
-        entry.items.forEach((it, id) => { if (!now.some((x) => x.id === id)) { cancelAnimationFrame(it.raf); it.marker.remove(); it.circle.remove(); entry.items.delete(id); changed = true; } });
+        entry.items.forEach((it, id) => { if (!now.some((x) => x.id === id)) { cancelAnimationFrame(it.raf); it.marker.remove(); it.circle.remove(); it.trail.remove(); entry.items.delete(id); changed = true; } });
         now.forEach((s) => { if (!entry.items.has(s.id)) { lmAdd(window.L, entry, s); changed = true; } });
         if (changed) lmFit(entry);
       }
@@ -1160,6 +1201,8 @@
         const on = liveOn(s); const to = [s.last.lat, s.last.lng];
         if (on !== it.on) { it.on = on; it.marker.setIcon(lmIcon(window.L, on)); it.circle.setStyle(lmCircleStyle(on)); }
         it.circle.setRadius(Math.max(s.last.acc || 0, 1));
+        const tll = lmTrailLL(s); const tkey = tll.join(';');
+        if (tkey !== it.tkey) { it.tkey = tkey; it.trail.setLatLngs(tll); }
         if (to[0] !== it.ll[0] || to[1] !== it.ll[1]) lmGlide(entry, it, to);
       });
     });
