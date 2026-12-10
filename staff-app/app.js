@@ -29,7 +29,15 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 29;
+  const BUILD = 30;
+  // The Android app (Capacitor, native/ in the repo) runs this same code. NATIVE is false in every browser,
+  // and then nothing below behaves differently from the web app.
+  const NATIVE = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+  // The background location plugin (@capgo/background-geolocation), when this is the native app.
+  const bgGeo = () => (NATIVE && window.Capacitor.Plugins && window.Capacitor.Plugins.BackgroundGeolocation) || null;
+  // Address for links in emails (password reset, sign-up). The native app's own address (https://localhost)
+  // only exists on the phone, so it sends people to the web app instead.
+  const WEB_APP_URL = 'https://007greyman.github.io/vanwyngaardtglobal-site/';
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -973,6 +981,12 @@
   function syncLiveWatch() {
     liveClearTrails();
     const mine = myLiveShares().filter((s) => s.device === deviceId());
+    if (bgGeo()) {
+      // Native app: the background location service instead of the browser's watch (no wake lock needed).
+      nativeGeoWant(mine.length ? mine.reduce((a, s) => (s.expiresAt > a ? s.expiresAt : a), '') : null);
+      if (mine.length) { if (liveTimer === null) liveTimer = setInterval(liveHeartbeat, 5000); } else if (liveTimer !== null) { clearInterval(liveTimer); liveTimer = null; }
+      return;
+    }
     if (mine.length && navigator.geolocation) {
       if (liveWatch === null) liveWatch = navigator.geolocation.watchPosition(onLiveFix, onLiveError, { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
       if (liveTimer === null) liveTimer = setInterval(liveHeartbeat, 5000);
@@ -982,6 +996,62 @@
       if (liveTimer !== null) { clearInterval(liveTimer); liveTimer = null; }
       liveWake(false);
     }
+  }
+  // Native app (Android): while this phone has a share of its own going, the plugin runs a location service
+  // with a notification ("VWG Staff is sharing your live location"), so fixes keep coming with the screen
+  // locked or the app in the background. Every fix goes through the same onLiveFix as the web app (same
+  // 15 s / 10 m / 60 s rules, trail and end time). The service only ever runs while a share is on: never
+  // just because the app was opened. One service covers all of this phone's shares, until the latest end time.
+  const nativeGeo = { until: null, running: null, restarted: false, queue: Promise.resolve() };
+  function nativeGeoWant(until) {
+    if (nativeGeo.until === until) return;
+    nativeGeo.until = until;
+    nativeGeo.queue = nativeGeo.queue.then(async () => {
+      const p = bgGeo(); const want = nativeGeo.until;
+      if (!p || nativeGeo.running === want) return;
+      if (nativeGeo.running) { nativeGeo.running = null; try { await p.stop(); } catch (e) { /* was not running */ } }
+      if (!want || nativeGeo.until !== want) return;
+      nativeGeo.running = want;
+      try {
+        p.start({ backgroundTitle: `${CONFIG.shortName} is sharing your live location`, backgroundMessage: `Until ${fmtTime(new Date(want))}. Open the app and tap Stop sharing to end it sooner.`,
+          requestPermissions: false, stale: false, distanceFilter: 0, minIntervalMs: 5000, networkFallback: true }, onNativeFix);
+      } catch (e) { nativeGeo.running = null; }
+    }).catch(() => {});
+  }
+  function onNativeFix(loc, err) {
+    if (err) {
+      // Still running from before the page reloaded: its fixes go to the old page, so stop it and start again (once).
+      if (err.code === 'ALREADY_STARTED' && !nativeGeo.restarted) { const u = nativeGeo.until; nativeGeo.restarted = true; nativeGeo.running = 'old'; nativeGeo.until = null; nativeGeoWant(u); return; }
+      if (err.code !== 'NOT_AUTHORIZED') return;
+      if (/disabled/i.test(err.message || '')) { toast('Location is turned off on this phone, so live location has stopped'); stopMyLiveShares('location off'); } else onLiveError({ code: 1 });
+      return;
+    }
+    if (!loc || typeof loc.latitude !== 'number') return;
+    nativeGeo.restarted = false;
+    // Past the end time (or stopped elsewhere): timers may be paused in the background, so check on every fix.
+    if (!myLiveShares().some((s) => s.device === deviceId())) { syncLiveWatch(); refreshLiveCards(); return; }
+    onLiveFix({ coords: { latitude: loc.latitude, longitude: loc.longitude, accuracy: loc.accuracy } });
+  }
+  // Asks for location (and, on Android 13+, notifications so the "sharing" notice shows) when a share starts.
+  async function nativeGeoAllowed() {
+    const p = bgGeo();
+    try {
+      let st = await p.checkPermissions();
+      if (st.location !== 'granted' || st.notification !== 'granted') st = await p.requestPermissions({ permissions: ['location', 'notification'] });
+      if (st.location === 'granted') return true;
+    } catch (e) { /* treated as blocked */ }
+    openSheet(`<h2>Location is blocked</h2><p>Live location needs permission to use this phone's location.</p>
+      <p class="small muted">Settings › Apps › VWG Staff › Permissions › Location › <b>Allow only while using the app</b>. That is enough: while you share, a notification keeps the app "in use", so your location keeps updating with the screen locked.<br>Then come back and tap Share live location again.</p>
+      <button class="btn btn-gold btn-block" data-action="live-settings">Open settings</button>
+      <button class="btn btn-block" data-dismiss>Cancel</button>`);
+    return false;
+  }
+  // Native app: send a new position to the server straight away. A backgrounded app's timers can be held back
+  // for minutes, so the usual 0.4 s delayed send is not relied on.
+  function cloudPushNow() {
+    if (!CLOUD || !cloud.sb) return;
+    clearTimeout(cloud.pushTimer);
+    cloudPush().catch(() => { /* retried on the next fix, and every 30 s */ });
   }
   // Screen Wake Lock: keep the screen on while this phone is sharing. Browsers drop the lock whenever the page
   // is hidden, so it is asked for again when the app comes back on screen. No support: nothing happens.
@@ -1025,7 +1095,7 @@
       if (!lt || now - Date.parse(lt.t) >= LIVE_TRAIL_MS || distM(lt, pt) >= LIVE_TRAIL_M) tr.push({ t: pt.t, lat: pt.lat, lng: pt.lng });
       s.trail = tr.slice(-LIVE_TRAIL_MAX);
     });
-    if (changed) { save(); refreshLiveCards(); }
+    if (changed) { save(); if (NATIVE) cloudPushNow(); refreshLiveCards(); }
   }
   function onLiveError(err) {
     if (err && err.code === 1) { toast('Location is blocked for this app, so live location has stopped updating'); stopMyLiveShares('location blocked'); }
@@ -1054,12 +1124,14 @@
     openSheet(`<h2>Share live location</h2>
       <p class="muted" style="margin-top:0">${esc(threadName(thread))} and ${esc(CONFIG.shortName.replace(/ Staff$/, ''))} HQ managers will see where you are until you stop sharing or the time runs out.</p>
       <div class="live-choices">${LIVE_CHOICES.map(([min, label]) => `<button class="btn btn-gold btn-block" data-action="live-go" data-min="${min}">${label}</button>`).join('')}</div>
-      <p class="small muted">Your phone will ask to allow location. Keep the app open for best updates: iPhones and most phones pause location when the app is in the background or the screen locks.</p>
+      ${bgGeo() ? `<p class="small muted">Your phone will ask to allow location (<b>While using the app</b> is enough) and notifications. While you share, a notification shows and your location keeps updating with the screen locked. Tracking stops when sharing ends.</p>`
+        : `<p class="small muted">Your phone will ask to allow location. Keep the app open for best updates: iPhones and most phones pause location when the app is in the background or the screen locks.</p>`}
       <button class="btn btn-block" data-dismiss>Cancel</button>`);
   }
   async function startLiveShare(thread, minutes) {
     if (!navigator.geolocation) { toast('This device cannot share its location'); return; }
     if (!canShareLive(thread)) return;
+    if (bgGeo() && !(await nativeGeoAllowed())) return;
     toast('Finding your location…');
     const fix = await new Promise((resolve) => navigator.geolocation.getCurrentPosition((p) => resolve({ p }), (err) => resolve({ err }), { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }));
     if (fix.err) {
@@ -1097,7 +1169,7 @@
       ${g ? `<div class="live-map-wrap"><div class="live-map" data-share="${s.id}" role="img" aria-label="Map of ${esc(staffById(s.staffId)?.name || 'the')} ${on ? 'live' : 'last known'} location"></div><button class="live-expand" data-action="live-full" data-id="${s.id}" aria-label="Open full-screen map">⤢ Expand</button></div>` : ''}
       ${g ? `<div class="live-links">${liveLinks(g)}</div>` : ''}
       ${on && mine ? `<button class="btn btn-sm live-stop" data-action="live-stop" data-id="${s.id}">Stop sharing</button>
-        <div class="live-note">${s.device === deviceId() ? 'Keep the app open on screen so your location keeps updating.' : 'Being shared from your other device.'}</div>` : ''}
+        <div class="live-note">${s.device !== deviceId() ? 'Being shared from your other device.' : bgGeo() ? 'Your location keeps updating with the screen locked while the sharing notification shows.' : 'Keep the app open on screen so your location keeps updating.'}</div>` : ''}
     </div>`;
   }
   // Redraw the cards (and "x min ago" labels) in place, without re-drawing the page under the reader.
@@ -1541,7 +1613,8 @@
   }
   async function sheetPush() {
     if (!pushSupported()) {
-      openSheet(`<h2>Phone alerts</h2><p class="small">${/iPhone|iPad/.test(navigator.userAgent) && !isStandalone()
+      openSheet(`<h2>Phone alerts</h2><p class="small">${NATIVE ? 'Phone alerts are not in the Android app yet. To get them, open the VWG Staff web app in Chrome and turn them on there.'
+        : /iPhone|iPad/.test(navigator.userAgent) && !isStandalone()
         ? 'On iPhone, alerts only work when VWG Staff is on your Home Screen. Tap the Share button, then <b>Add to Home Screen</b>, open VWG Staff from there and come back to this page.'
         : 'This browser cannot receive push alerts. Use Safari on iPhone (from the Home Screen) or Chrome/Edge.'}</p>`);
       return;
@@ -2224,12 +2297,32 @@
     });
   }
 
+  // Native app only: Android holds back network requests from a WebView that has been in the background for a
+  // few minutes, which would stop live location reaching the server with the screen locked. While the app is in
+  // the background, database requests go through Capacitor's native HTTP instead; on screen it is plain fetch.
+  async function nativeAwareFetch(input, init = {}) {
+    const http = window.Capacitor?.Plugins?.CapacitorHttp;
+    if (!http || !document.hidden || typeof input !== 'string' || (init.body != null && typeof init.body !== 'string')) return fetch(input, init);
+    const headers = {}; new Headers(init.headers || {}).forEach((v, k) => { headers[k] = v; });
+    const method = (init.method || 'GET').toUpperCase();
+    const req = { url: input, method, headers, responseType: 'text' };
+    if (init.body != null) req.data = init.body;
+    let r;
+    try { r = await http.request(req); } catch (e) { throw new TypeError('Failed to fetch'); } // what fetch throws when offline
+    const out = new Headers(); Object.entries(r.headers || {}).forEach(([k, v]) => { try { out.append(k, String(v)); } catch (e) { /* not a valid header name */ } });
+    // JSON bodies come back already parsed; turn them back into text for the Supabase library.
+    const json = /json/i.test(out.get('content-type') || '');
+    const text = r.data === '' || (r.data == null && !json) ? '' : typeof r.data === 'string' && !json ? r.data : JSON.stringify(r.data ?? null);
+    const noBody = method === 'HEAD' || [204, 205, 304].includes(r.status);
+    return new Response(noBody ? null : text, { status: r.status, headers: out });
+  }
+
   async function cloudInit() {
     try {
       const createClient = window.VWG_TEST_SUPABASE || (await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm')).createClient;
       const auth = { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true };
       if (HQ) auth.storageKey = 'vwg-hq-auth';
-      cloud.sb = createClient(CONFIG.supabaseUrl, CONFIG.supabaseAnonKey, { auth });
+      cloud.sb = createClient(CONFIG.supabaseUrl, CONFIG.supabaseAnonKey, NATIVE ? { auth, global: { fetch: nativeAwareFetch } } : { auth });
     } catch (e) {
       toast('Offline — showing the last saved copy');
       return;
@@ -2432,7 +2525,7 @@
     db = Object.assign(emptyDb(), { onboarded: true });
     remember(); localSave();
     ui.drawer = false; ui.stack = []; ui.route = CONFIG.startPage;
-    render();
+    render(); syncLiveWatch(); // nobody signed in: no location watch (native app: the location service stops)
     if (message) toast(message);
   }
 
@@ -2468,7 +2561,7 @@
       root.querySelector('#pw-reset').hidden = b.dataset.pwtab !== 'reset';
       root.querySelector('#pw-new').hidden = b.dataset.pwtab !== 'new';
     }));
-    const redirectTo = location.origin + location.pathname;
+    const redirectTo = NATIVE ? WEB_APP_URL : location.origin + location.pathname;
     root.querySelector('#pw-reset').addEventListener('submit', async (ev) => {
       ev.preventDefault(); const f = ev.target;
       const { error } = await cloud.sb.auth.resetPasswordForEmail(f.email.value.trim(), { redirectTo });
@@ -2906,9 +2999,10 @@
       case 'live-recentre': lfRecentre(liveFull?.entry?.follow ?? true); break;
       case 'live-share': sheetLiveShare(ui.params.id || 'all'); break;
       case 'live-go': closeSheet(); startLiveShare(ui.params.id || 'all', +btn.dataset.min); break;
+      case 'live-settings': closeSheet(); try { await bgGeo()?.openSettings(); } catch (e) { toast('Open Settings › Apps › VWG Staff › Permissions'); } break;
       case 'live-stop': { const s = db.liveShares.find((x) => x.id === id); if (s && s.staffId === db.session && liveOn(s)) { stopLiveShare(s, 'stopped'); save(); syncLiveWatch(); refreshLiveCards(); if (HQ) render(); toast('Stopped sharing live location'); } break; }
       case 'refresh': if (CLOUD && cloud.sb) { try { await cloudPush(); await cloudPull(); } catch (e) { toast('Offline — showing saved copy'); break; } } render(); toast('Updated'); break;
-      case 'send-reset': { const st = staffById(id); if (!st || !cloud.sb) break; const { error } = await cloud.sb.auth.resetPasswordForEmail(st.email, { redirectTo: location.origin + location.pathname }); toast(error ? error.message : `Reset link sent to ${st.email}`); break; }
+      case 'send-reset': { const st = staffById(id); if (!st || !cloud.sb) break; const { error } = await cloud.sb.auth.resetPasswordForEmail(st.email, { redirectTo: NATIVE ? WEB_APP_URL : location.origin + location.pathname }); toast(error ? error.message : `Reset link sent to ${st.email}`); break; }
       case 'week-prev': ui.weekOffset--; render(); break;
       case 'week-next': ui.weekOffset++; render(); break;
       case 'clock-in': await clockIn({ shiftId: id || null }); break;
@@ -3040,7 +3134,7 @@
       case 'push-on': try { btn.disabled = true; await pushOn(); toast('Alerts on. Sending a test…'); await pushTest(); closeSheet(); } catch (e) { toast(e.message); btn.disabled = false; } break;
       case 'push-test': try { const r = await pushTest(); toast(r && r.sent ? 'Test sent' : 'No device received it'); } catch (e) { toast(e.message); } break;
       case 'push-off': try { await pushOff(); closeSheet(); toast('Alerts off on this device'); } catch (e) { toast(e.message); } break;
-      case 'logout': if (CLOUD) { cloudSignOut(); break; } myLiveShares().forEach((s) => stopLiveShare(s, 'signed out')); db.session = null; save(); ui.drawer = false; ui.stack = []; ui.route = CONFIG.startPage; render(); break;
+      case 'logout': if (CLOUD) { cloudSignOut(); break; } myLiveShares().forEach((s) => stopLiveShare(s, 'signed out')); db.session = null; save(); ui.drawer = false; ui.stack = []; ui.route = CONFIG.startPage; render(); syncLiveWatch(); break;
     }
   });
 

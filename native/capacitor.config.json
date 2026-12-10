@@ -1,0 +1,13 @@
+{
+  "appId": "com.vanwyngaardtglobal.staff",
+  "appName": "VWG Staff",
+  "webDir": "www",
+  "android": {
+    "useLegacyBridge": true
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": false
+    }
+  }
+}

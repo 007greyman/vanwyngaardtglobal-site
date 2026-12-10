@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VWG Staff</string>
+    <string name="title_activity_main">VWG Staff</string>
+    <string name="package_name">com.vanwyngaardtglobal.staff</string>
+    <string name="custom_url_scheme">com.vanwyngaardtglobal.staff</string>
+    <!-- @capgo/background-geolocation: the "sharing your live location" notification -->
+    <string name="capacitor_background_geolocation_notification_channel_name">Live location sharing</string>
+    <string name="capacitor_background_geolocation_notification_color">#B48C40</string>
+</resources>
