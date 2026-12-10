@@ -71,7 +71,7 @@ in the admin clock-in lists, and in the timesheet CSV export.
 
 ### Live location in messages
 
-In a direct message (or, except for chauffeurs, a site group) tap the **pin** next to the message box →
+In a direct message or a site group tap the **pin** next to the message box →
 **Share live location** for 15 minutes, 1 hour or 8 hours. The phone asks for location permission only then.
 A card appears in the conversation for both sides (and in the HQ console) with the name, a small map (gold
 pulsing marker and accuracy circle while live; grey at the last known spot once ended), **Live until HH:MM**,

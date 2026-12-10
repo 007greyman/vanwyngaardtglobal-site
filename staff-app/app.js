@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 27;
+  const BUILD = 28;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -951,9 +951,8 @@
   const liveOn = (s, now = Date.now()) => !!s && !s.stoppedAt && Date.parse(s.expiresAt) > now;
   const liveEnd = (s) => s.stoppedAt && s.stoppedAt < s.expiresAt ? s.stoppedAt : s.expiresAt;
   const myLiveShares = () => (db.session ? db.liveShares.filter((s) => s.staffId === db.session && liveOn(s)) : []);
-  const isChauffeur = (u = me()) => /^chauffeur/i.test(u?.role || '');
-  // Direct messages, and site groups for anyone but chauffeurs; never the company-wide "All Staff".
-  const canShareLive = (thread) => thread.startsWith('dm:') || (thread.startsWith('site:') && !isChauffeur());
+  // Direct messages and site groups (everyone on the site, chauffeurs included); never the company-wide "All Staff".
+  const canShareLive = (thread) => thread.startsWith('dm:') || thread.startsWith('site:');
   function liveAgo(t) {
     const m = Math.floor((Date.now() - Date.parse(t)) / 60000);
     return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
