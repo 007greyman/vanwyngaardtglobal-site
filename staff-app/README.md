@@ -99,6 +99,60 @@ only when a live-location map is on screen. Map tiles are the standard OpenStree
 and aren't stored by the offline cache. If use grows a lot, move to a paid tile provider to stay within the
 OpenStreetMap tile usage policy.
 
+### SOS and duress alarms (build 32)
+
+**SOS.** A red **SOS** button floats on every staff screen (also in the message box, on the full-screen map and as
+a big button on **SOS & Emergency**). **Press and hold for 2 seconds** (a ring fills; a tap does nothing and says
+"hold"), then there are **5 seconds to Cancel**. Then the app:
+- saves an alert record (`sosAlerts`: who, when, position and accuracy, job/site, status open → acknowledged →
+  resolved, who acknowledged and when, resolution note, a log of every step);
+- starts a 60-minute live location share (the same machinery as *Live location in messages*) in the job's site
+  group, or a direct message with a manager when not on a job; it carries on after clock-out until the SOS ends;
+- sends a high-priority phone alarm (topic `sos` of `vwg-push`) to managers and the team on that job, repeated
+  every 60 s until somebody acknowledges it (up to an hour). The lock screen shows only "SOS – name"; the
+  location is only inside the app.
+
+People it's for get a full-screen red alarm with a repeating tone and vibration, the live map, **Acknowledge**,
+**Call <name>** (phone number from their profile) and **Call 999**. The sender sees "Sending…", then "SOS sent",
+then **"HQ has seen your SOS – <name> at HH:MM"**. The sender or a manager ends it with **I'm safe / Resolve**
+and a note; everything goes in the alert's log (and the occurrence log). The HQ console has **Monitor → SOS
+Alerts** (active alerts with map, acknowledge, resolve; last 30 days), a red banner and the alarm tone.
+
+**Duress (silent).** For when someone is made to "tell them you're fine": **press and hold the green I'M OK
+button on Welfare Check for 3 seconds.** The phone does exactly what a normal OK does (same record, same
+"Welfare check recorded" message, no countdown, nothing red), and silently raises a duress alert to
+**managers only** (not the site team) with the live location, if location is already allowed on that phone (no
+permission prompt is shown). Managers see **DURESS (silent)** and are told not to call or message the person.
+Only a manager can close a duress alert. Staff must be briefed on this; it is deliberately not explained in the
+app.
+
+Database setup: `supabase/sos_recce.sql` (then deploy `vwg-push`). **Privacy:** an SOS (and a duress alert
+where location is already allowed) shares the sender's live location automatically for 60 minutes; the staff
+privacy notice must say so.
+
+### Emergency services finder and route recce (build 32)
+
+**SOS & Emergency → Nearest A&E, police & fire** (also a home tile, and a button on each run-sheet movement):
+999 / 112 at the top, then the nearest A&E (hospitals with an emergency department), police stations, fire
+stations and, separately, other hospitals, around your position, a typed address or a run-sheet address. It looks
+within 3 km and widens to 10 km if it finds fewer than 2 of a kind. Each shows the straight-line distance, an
+estimated drive time, the address and phone when known, **Navigate** (Google Maps / Apple Maps) and **Call**.
+Results are kept on the phone for 24 hours.
+
+**Route Recce** (side menu, or **Route recce** on a run-sheet movement): pick the start and destination (run
+sheet, your location or a typed address), and the app draws the main route (gold) and up to 2 alternates
+(blue / grey) with distance and time, lists the A&E, police and fire stations within about 1 km of each route
+(with how far along the route), and takes notes per route (choke points, parking, drop-off / pick-up, safe
+havens) and photos (stamped with time and GPS). Saved recces are shared with the team on that job and HQ, and
+**Print / PDF** gives a VWG-branded page.
+
+**Fair use.** These use free public OpenStreetMap services, called straight from the phone, only when someone
+asks: Overpass (`overpass-api.de`, then `overpass.kumi.systems` as a fallback) for places, the OSRM demo
+server (`router.project-osrm.org`) for routes and drive times, and Nominatim (`nominatim.openstreetmap.org`)
+for typed addresses, at most one request a second, each answer cached (24 h; addresses 30 days). They have no
+guarantee of service; OpenStreetMap listings can be incomplete, and the app says so. If use grows, move to a
+paid or self-hosted provider. In an emergency, call 999.
+
 ## Demo logins
 
 These work in demo mode only. The password for all demo accounts is `Password1`.
@@ -173,6 +227,10 @@ cd staff-app
 python3 -m http.server 8080
 # open http://localhost:8080
 ```
+
+Tests: `node --test supabase/functions/vwg-push/message_alert.test.mjs supabase/functions/vwg-push/sos_alert.test.mjs`
+(push rules), and `python tests/test_b32.py http://localhost:8080/ <screenshot folder>` (Playwright for Python;
+SOS / duress, finder and recce in demo mode and against a mocked database, with OpenStreetMap services mocked).
 
 ## Phone alerts (managers)
 
