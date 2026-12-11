@@ -2,7 +2,7 @@
  * Proprietary and confidential. Licensed to Van Wyngaardt Global Ltd. See LICENSE.txt. */
 // Offline cache for the app shell. Only the app's own files and the Supabase
 // library are cached; database requests always go to the network.
-const CACHE = 'vwg-staff-v29';
+const CACHE = 'vwg-staff-v31';
 const ASSETS = ['./', './index.html', './hq.html', './styles.css', './config.js', './app.js', './logo.png', './icon-192.png', './apple-touch-icon.png', './favicon.png', './manifest.webmanifest', './hq.webmanifest', './forms/VWG-CON-02-Contractor-NDA.pdf', './vendor/leaflet/leaflet.js', './vendor/leaflet/leaflet.css'];
 
 self.addEventListener('install', (e) => {
@@ -53,17 +53,21 @@ self.addEventListener('push', (e) => {
     }),
     // home-screen icon badge (iOS 16.4+ web apps, Android Chrome)
     self.navigator && self.navigator.setAppBadge ? self.navigator.setAppBadge().catch(() => {}) : Promise.resolve(),
-    // if the app is open, it plays its alert tone
+    // if the app is open, it plays its alert tone (not for a message in the conversation already on screen)
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) =>
-      list.forEach((c) => c.postMessage({ type: 'push', title: d.title, tag: d.tag }))),
+      list.forEach((c) => c.postMessage({ type: 'push', title: d.title, tag: d.tag, kind: d.kind, thread: d.thread }))),
   ]));
 });
 
+// Tapping an alert opens the app on the right page (a message alert: that conversation). An open
+// app is told where to go (no reload); otherwise the app is opened at that address.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const url = new URL((e.notification.data && e.notification.data.url) || './index.html', self.registration.scope).href;
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-    for (const c of list) if (c.url.startsWith(self.registration.scope) && 'focus' in c) { if (c.navigate) c.navigate(url).catch(() => {}); return c.focus(); }
+    const ours = list.filter((c) => c.url.startsWith(self.registration.scope) && 'focus' in c);
+    const c = ours.find((x) => !/hq\.html/.test(x.url)) || ours[0];
+    if (c) { c.postMessage({ type: 'open', url }); return c.focus(); }
     return self.clients.openWindow(url);
   }));
 });
