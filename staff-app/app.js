@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 29;
+  const BUILD = 31;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -727,6 +727,7 @@
     const icon = (t) => t.kind === 'dm' ? avatar(t.staff) : `<div class="avatar" style="background:var(--brand);color:var(--gold-light)">${ic(t.kind === 'site' ? I.shield : I.chat, 20)}</div>`;
     return topbar('Team Message', { right: refreshBtn }) + `<div class="page white">
       <div class="searchbar flush">${ic(I.search, 22)}<input id="msg-q" value="${esc(ui.msgQ)}" autocomplete="off" aria-label="Search people, sites or messages"></div>
+      ${CLOUD ? `<button type="button" class="pf-row msg-alerts" data-action="push-setup"><b>Message alerts on this phone</b><span class="chev">${ic(I.right, 22, 1.6)}</span></button>` : ''}
       <div id="msg-list">${list.map((t) => `<button class="thread" data-nav="thread" data-id="${t.id}">${icon(t)}<div class="item-main"><div class="item-title">${esc(t.name)}${dot(attention().unread[t.id] || 0)}</div>
         <div class="item-sub">${t.last ? esc((t.last.staffId === u.id ? 'You: ' : '') + t.last.text).slice(0, 60) : 'No messages yet'}</div></div>
         <div class="small muted">${t.last ? fmtTime(new Date(t.last.time)) : ''}</div></button>`).join('')}</div>
@@ -1077,8 +1078,9 @@
     db.liveShares.push({ id, thread, staffId: db.session, device: deviceId(), startedAt: now.toISOString(), expiresAt: until.toISOString(), stoppedAt: null,
       last: first, trail: [{ t: first.t, lat: first.lat, lng: first.lng }] });
     // The text is what older versions of the app, the conversation list and search show.
-    db.messages.push({ id: uid(), thread, staffId: db.session, text: `📍 Live location until ${fmtTime(until)}`, live: id, time: now.toISOString() });
-    save(); render(); syncLiveWatch(); toast(`Sharing live location until ${fmtTime(until)}`);
+    const mid = uid();
+    db.messages.push({ id: mid, thread, staffId: db.session, text: `📍 Live location until ${fmtTime(until)}`, live: id, time: now.toISOString() });
+    queueMessageAlert(mid); save(); render(); syncLiveWatch(); toast(`Sharing live location until ${fmtTime(until)}`);
   }
   const liveLinks = (g) => `<a class="link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&amp;query=${g.lat},${g.lng}">Google Maps</a> · <a class="link" target="_blank" rel="noopener" href="https://waze.com/ul?ll=${g.lat},${g.lng}&amp;navigate=yes">Waze</a>`;
   function liveCard(m) {
@@ -1326,9 +1328,55 @@
       });
     } catch (e) { /* ignore */ }
   }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
-    if (e.data && e.data.type === 'push') { alertTone(); toast(e.data.title || 'New alert'); if (e.data.tag === 'brief') loadLatestBrief(); }
-  });
+  // A new-message alert for the conversation already open on screen makes no sound (the message is
+  // right there); every other alert plays the tone.
+  const viewingThread = (thread) => !!thread && !document.hidden && ui.route === 'thread' && (ui.params.id || 'all') === thread;
+  function onPushMessage(d) {
+    if (!d) return;
+    if (d.type === 'push') {
+      if (d.kind === 'message' && viewingThread(d.thread)) return;
+      alertTone(); toast(d.title || 'New alert'); if (d.tag === 'brief') loadLatestBrief();
+    } else if (d.type === 'open' && d.url) openFromUrl(d.url);
+  }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => onPushMessage(e.data));
+  // Tapping a phone alert: index.html?open=briefs or ?open=thread&id=<thread>.
+  function openFromUrl(url) {
+    let q; try { q = new URL(url, location.href).searchParams; } catch (e) { return false; }
+    const open = q.get('open');
+    if (open === 'thread' && q.get('id') && db.session) {
+      const id = q.get('id');
+      if (ui.route === 'thread' && ui.params.id === id) { render(); return true; }
+      ui.stack = [{ route: 'messages', params: {} }]; ui.route = 'thread'; ui.params = { id }; ui.drawer = false; closeSheet();
+      render(); window.scrollTo(0, document.body.scrollHeight); return true;
+    }
+    if (open === 'briefs' && CLOUD && db.session) { ui.briefs = undefined; go('briefs'); return true; }
+    return false;
+  }
+  window.vwgOnPushMessage = onPushMessage; // tests
+
+  // ---------- New-message phone alerts (build 31) ----------
+  // After a message this person sent has been saved to the server, ask vwg-push to alert everyone
+  // else who can read that conversation. The function looks the message up itself and alerts once
+  // per message. Fire and forget: sending never waits for it, and a failure only means no alert.
+  const ALERT_Q = 'vwg-msg-alerts';
+  const alertQueue = () => { try { return JSON.parse(localStorage.getItem(ALERT_Q) || '[]'); } catch (e) { return []; } };
+  const alertQueueSave = (q) => { try { localStorage.setItem(ALERT_Q, JSON.stringify(q)); } catch (e) { /* full */ } };
+  function queueMessageAlert(id) {
+    if (!CLOUD) return;
+    alertQueueSave([...alertQueue(), { id, at: Date.now() }].slice(-50));
+  }
+  function flushMessageAlerts() {
+    if (!CLOUD || !cloud.sb || !db.session) return;
+    const q = alertQueue(); if (!q.length) return;
+    const synced = db.sync.synced.messages || {}; const keep = [];
+    q.forEach((a) => {
+      const m = db.messages.find((x) => x.id === a.id);
+      if (!m || m.staffId !== db.session || Date.now() - a.at > 12 * 3600000) return; // gone, not mine, or too old
+      if (!synced[a.id]) { keep.push(a); return; }                                    // not on the server yet
+      try { Promise.resolve(cloud.sb.functions.invoke('vwg-push', { body: { topic: 'message', messageId: a.id } })).catch(() => {}); } catch (e) { /* no alert */ }
+    });
+    alertQueueSave(keep);
+  }
 
   // ---------- Onboarding (job-only staff, e.g. a supplier's driver) ----------
   // Until a manager approves, the person sees only this: their details, their documents, the
@@ -1526,8 +1574,19 @@
     const reg = await navigator.serviceWorker.ready;
     const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(CONFIG.pushPublicKey) });
     const j = sub.toJSON();
-    const { error } = await cloud.sb.from('push_subscriptions').upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, device: deviceLabel(), topics: me().isAdmin ? ['intel', 'brief', 'test', 'onboarding'] : ['brief', 'test'] });
+    const { error } = await cloud.sb.from('push_subscriptions').upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, device: deviceLabel(), topics: pushTopics() });
     if (error) { await sub.unsubscribe().catch(() => {}); throw new Error(error.message); }
+  }
+  // Everyone gets new-message alerts; managers also intel + onboarding (build 31).
+  const pushTopics = () => (me()?.isAdmin ? ['intel', 'brief', 'test', 'onboarding', 'message'] : ['brief', 'test', 'message']);
+  // A device that already has alerts on gets the current topics (e.g. 'message' added in build 31) on sign-in.
+  async function pushRefresh() {
+    try {
+      if (!CLOUD || !cloud.sb || !pushSupported() || Notification.permission !== 'granted' || !me()) return;
+      const sub = await pushSub(); if (!sub) return;
+      const j = sub.toJSON();
+      await cloud.sb.from('push_subscriptions').upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, device: deviceLabel(), topics: pushTopics() });
+    } catch (e) { /* next sign-in */ }
   }
   async function pushOff() {
     const sub = await pushSub(); if (!sub) return;
@@ -1540,15 +1599,18 @@
     return data;
   }
   async function sheetPush() {
+    const ios = /iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    const iosNote = `<p class="small push-ios"><b>iPhone:</b> alerts only work when VWG Staff is added to your Home Screen and opened from there (iOS 16.4 or later). In Safari tap the Share button, then <b>Add to Home Screen</b>.</p>`;
     if (!pushSupported()) {
-      openSheet(`<h2>Phone alerts</h2><p class="small">${/iPhone|iPad/.test(navigator.userAgent) && !isStandalone()
-        ? 'On iPhone, alerts only work when VWG Staff is on your Home Screen. Tap the Share button, then <b>Add to Home Screen</b>, open VWG Staff from there and come back to this page.'
-        : 'This browser cannot receive push alerts. Use Safari on iPhone (from the Home Screen) or Chrome/Edge.'}</p>`);
+      openSheet(`<h2>Phone alerts</h2>${ios
+        ? iosNote + '<p class="small">Then open VWG Staff from the Home Screen and come back to this page. If you already did, update the iPhone to iOS 16.4 or later.</p>'
+        : '<p class="small">This browser cannot receive push alerts. Use Chrome or Edge, or Safari on iPhone (from the Home Screen).</p>'}`);
       return;
     }
     const on = !!(await pushSub()) && Notification.permission === 'granted';
     openSheet(`<h2>Phone alerts</h2>
-      <p class="small">${me().isAdmin ? 'Serious items from the VWG Intel watch (marked UNVERIFIED) and the daily brief' : 'The intel brief for the area of your job'}, sent straight to this device. Each alert is encrypted for this device only.</p>
+      <p class="small">New team messages (who wrote and in which conversation, never the message itself) and ${me().isAdmin ? 'serious items from the VWG Intel watch (marked UNVERIFIED) and the daily brief' : 'the intel brief for the area of your job'}, with sound, sent straight to this device. Each alert is encrypted for this device only.</p>
+      ${ios ? iosNote : ''}
       <p><b>Status:</b> ${on ? 'On for this device' : 'Off for this device'}</p>
       ${on ? `<button class="btn btn-gold btn-block" data-action="push-test">Send a test alert</button>
               <button class="btn btn-block" style="margin-top:8px" data-action="push-off">Turn off on this device</button>`
@@ -2314,6 +2376,7 @@
       }
     })();
     try { await cloud.pushing; } finally { cloud.pushing = null; }
+    flushMessageAlerts();
   }
 
   // Download everything, keeping changes made here that the server has not received yet.
@@ -2405,6 +2468,7 @@
     db.session = u.id; localSave();
     cloudSubscribe();
     try { await cloudPush(); } catch (e) { /* retried every 30 s */ }
+    pushRefresh();
     return null;
   }
 
@@ -2741,7 +2805,12 @@
     if (ui.route === 'admin' && !u.isAdmin) ui.route = 'home';
     if (!ui.landed) { ui.landed = true; if (ui.route === CONFIG.startPage && !u.isAdmin && isDriver()) ui.route = 'runsheet'; }
     // Deep link from a "brief ready" phone alert: index.html?open=briefs
-    if (ui.openParam === undefined) { ui.openParam = new URLSearchParams(location.search).get('open') || ''; if (ui.openParam === 'briefs' && CLOUD) { ui.route = 'briefs'; ui.briefs = undefined; history.replaceState(null, '', location.pathname); } }
+    // Deep link from a "new message" alert: index.html?open=thread&id=<thread>
+    if (ui.openParam === undefined) {
+      const q = new URLSearchParams(location.search); ui.openParam = q.get('open') || '';
+      if (ui.openParam === 'briefs' && CLOUD) { ui.route = 'briefs'; ui.briefs = undefined; history.replaceState(null, '', location.pathname); }
+      if (ui.openParam === 'thread' && q.get('id')) { ui.stack = [{ route: 'messages', params: {} }]; ui.route = 'thread'; ui.params = { id: q.get('id') }; history.replaceState(null, '', location.pathname); }
+    }
     const keepMaps = lmKeep();
     app.innerHTML = (VIEWS[ui.route] || viewHome)() + (ui.drawer ? drawer() : '');
     lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
@@ -2800,7 +2869,8 @@
       const chat = $('#chat'); window.scrollTo(0, document.body.scrollHeight); if (chat) chat.scrollIntoView(false);
       cf.addEventListener('submit', (ev) => {
         ev.preventDefault(); const text = cf.text.value.trim(); if (!text) return;
-        db.messages.push({ id: uid(), thread: ui.params.id || 'all', staffId: db.session, text, time: new Date().toISOString() }); save(); render();
+        const mid = uid();
+        db.messages.push({ id: mid, thread: ui.params.id || 'all', staffId: db.session, text, time: new Date().toISOString() }); queueMessageAlert(mid); save(); render();
         const inp = $('#composer input'); if (inp) inp.focus();
       });
     }

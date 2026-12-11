@@ -5,14 +5,20 @@
 // Two callers:
 //  1. VWG Intel (laptop now, AWS later): header `x-vwg-push-key: <sender secret>`, any topic.
 //     Only the secret's SHA-256 is stored (private.push_config.send_secret_sha256).
-//  2. A signed-in staff member in the Staff app: Authorization: Bearer <user JWT>, topic "test" only,
-//     sent to that person's own devices.
+//  2. A signed-in staff member in the Staff app: Authorization: Bearer <user JWT>, topic "test"
+//     (to that person's own devices), "onboarding" (to the managers) or "message" (below).
+//  3. "message" (build 31): after the app has saved a chat message, the SENDER calls
+//     {topic: "message", messageId}. Everything else is looked up here with the service connection:
+//     the message itself (the caller must be its sender), the conversation, and who may read it
+//     (message_alert.js). Text and recipients from the caller are never used. Each message alerts
+//     once (private.push_sent, see message_alerts.sql); the alert shows sender + conversation only.
 // Each alert is encrypted for the receiving device (RFC 8291) by web-push, so the push service
 // (Apple/Google/Mozilla) only carries ciphertext. Dead subscriptions (404/410) are removed.
 // Keys come from schema `private` over the direct DB connection; nothing secret is in this file.
 import webpush from "npm:web-push@3.6.7";
 import postgres from "npm:postgres@3.4.5";
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
+import { MESSAGE_ALERT, freshEnough, messagePayload, resolveRecipients } from "./message_alert.js";
 
 const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { max: 2, prepare: false });
 const CORS = {
@@ -61,13 +67,17 @@ async function callerStaffId(req: Request): Promise<string | null> {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
-  let msg: { topic?: string; title?: string; body?: string; url?: string; tag?: string; area?: string };
+  let msg: { topic?: string; title?: string; body?: string; url?: string; tag?: string; area?: string; messageId?: string };
   try { msg = await req.json(); } catch { return json({ error: "bad json" }, 400); }
   const topic = String(msg.topic || "");
-  if (!/^(intel|brief|test|onboarding)$/.test(topic)) return json({ error: "unknown topic" }, 400);
+  if (!/^(intel|brief|test|onboarding|message)$/.test(topic)) return json({ error: "unknown topic" }, 400);
 
   const c = await config();
   const key = req.headers.get("x-vwg-push-key");
+  if (topic === "message") {
+    if (key) return json({ error: "message alerts come from the sender's app" }, 403);
+    return await messageAlert(req, String(msg.messageId || ""));
+  }
   let onlyStaff: string | null = null;
   if (key) {
     if (!sameHex(await sha256hex(key), c.send_secret_sha256)) return json({ error: "forbidden" }, 403);
@@ -113,11 +123,15 @@ Deno.serve(async (req) => {
     url: msg.url ? String(msg.url).slice(0, 500) : undefined,
     tag: msg.tag ? String(msg.tag).slice(0, 64) : undefined,
   });
+  return json(await deliver(subs as unknown as Sub[], payload, { TTL: topic === "intel" ? 6 * 3600 : 24 * 3600, urgency: topic === "intel" ? "high" : "normal" }));
+});
+
+type Sub = { endpoint: string; p256dh: string; auth: string };
+async function deliver(subs: readonly Sub[], payload: string, opts: { TTL: number; urgency: string }) {
   let sent = 0, removed = 0, failed = 0;
   await Promise.all(subs.map(async (s) => {
     try {
-      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload,
-        { TTL: topic === "intel" ? 6 * 3600 : 24 * 3600, urgency: topic === "intel" ? "high" : "normal" });
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, opts);
       sent++;
       await sql`update public.push_subscriptions set last_ok = now(), fails = 0 where endpoint = ${s.endpoint}`;
     } catch (e) {
@@ -131,5 +145,55 @@ Deno.serve(async (req) => {
       }
     }
   }));
-  return json({ sent, removed, failed, devices: subs.length });
-});
+  return { sent, removed, failed, devices: subs.length };
+}
+
+// ---------- New chat message (topic "message") ----------
+async function messageAlert(req: Request, messageId: string) {
+  const me = await callerStaffId(req);
+  if (!me) return json({ error: "forbidden" }, 403);
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(messageId)) return json({ error: "bad messageId" }, 400);
+  const [row] = await sql`select data from public.records where collection = 'messages' and id = ${messageId}`;
+  if (!row) return json({ error: "no such message" }, 404);
+  const m = row.data as { staffId?: string; thread?: string; text?: string; live?: string; time?: string };
+  if (m.staffId !== me) return json({ error: "forbidden" }, 403);          // only the sender can trigger it
+  if (!freshEnough(m.time)) return json({ skipped: "old message" });
+
+  // Flood guard per sender, then claim the message: one alert per message, ever (atomic).
+  const [{ n }] = await sql`select count(*)::int as n from private.push_sent
+    where staff_id = ${me} and sent_at > now() - interval '1 minute'`;
+  if (n >= MESSAGE_ALERT.perSenderPerMinute) return json({ skipped: "rate limited" }, 429);
+  const claimed = await sql`insert into private.push_sent (message_id, staff_id) values (${messageId}, ${me})
+    on conflict (message_id) do nothing returning message_id`;
+  if (!claimed.length) return json({ skipped: "already sent" });
+  if (Math.random() < 0.05) await sql`delete from private.push_sent where sent_at < now() - interval '7 days'`;
+
+  const thread = m.thread || "all";
+  const staff = await sql`select id, data->>'name' as name,
+      coalesce((data->>'active')::boolean, true) as active,
+      coalesce((data->>'isAdmin')::boolean, false) as "isAdmin",
+      data->'onboarding'->>'status' as onboarding,
+      coalesce((data->>'jobOnly')::boolean, false) as "jobOnly"
+    from public.records where collection = 'staff'`;
+  let siteShifts: { staffId: string; within24: boolean }[] = [];
+  let siteName: string | undefined;
+  if (thread.startsWith("site:")) {
+    const siteId = thread.slice(5);
+    const [site] = await sql`select data->>'name' as name from public.records where collection = 'sites' and id = ${siteId}`;
+    siteName = site?.name ?? undefined;
+    // Same window as my_site_ids(): shifts from yesterday onwards; job-only people from 24 h before the shift.
+    siteShifts = (await sql`select owner as "staffId",
+        now() >= ((data->>'date') || ' ' || coalesce(nullif(data->>'start', ''), '00:00'))::timestamp
+                 at time zone 'Europe/London' - interval '24 hours' as within24
+      from public.records where collection = 'shifts' and owner is not null
+        and data->>'siteId' = ${siteId} and (data->>'date')::date >= current_date - 1`) as unknown as { staffId: string; within24: boolean }[];
+  }
+  const recipients = resolveRecipients({ thread, senderId: me, staff: staff as never, siteShifts });
+  if (!recipients.length) return json({ sent: 0, removed: 0, failed: 0, devices: 0, recipients: 0 });
+  const subs = await sql`select endpoint, p256dh, auth from public.push_subscriptions
+    where 'message' = any(topics) and staff_id in ${sql(recipients)}`;
+  const sender = staff.find((s) => s.id === me);
+  const payload = JSON.stringify(messagePayload({ message: m, senderName: sender?.name, siteName }));
+  const r = await deliver(subs as unknown as Sub[], payload, { TTL: MESSAGE_ALERT.ttl, urgency: MESSAGE_ALERT.urgency });
+  return json({ ...r, recipients: recipients.length });
+}
