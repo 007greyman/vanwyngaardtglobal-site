@@ -96,15 +96,17 @@ Deno.serve(async (req) => {
   }
 
   // Intel goes to active managers only. A brief goes to managers and to operators deployed
-  // (shift from yesterday onwards) at a site in the brief's area (Jack 2026-11-22). Tests go
-  // to the caller's own devices.
+  // (shift from yesterday onwards) at a site in the brief's area (Jack 2026-11-22), never to
+  // chauffeurs (staff role 'Chauffeur…', Jack 22 Nov). Tests go to the caller's own devices.
   const area = msg.area ? String(msg.area).toLowerCase().slice(0, 40) : null;
   const subs = await sql`select s.endpoint, s.p256dh, s.auth from public.push_subscriptions s
     join public.records r on r.collection = 'staff' and r.id = s.staff_id
     where ${topic} = any(s.topics)
       and coalesce((r.data->>'active')::boolean, true)
       and ((${topic} = 'test') or coalesce((r.data->>'isAdmin')::boolean, false)
-           or (${topic} = 'brief' and ${area}::text is not null and exists (
+           or (${topic} = 'brief' and ${area}::text is not null
+               and lower(coalesce(r.data->>'role', '')) not like 'chauffeur%'
+               and exists (
                 select 1 from public.records sh join public.records si
                   on si.collection = 'sites' and si.id = sh.data->>'siteId'
                 where sh.collection = 'shifts' and sh.owner = r.id
