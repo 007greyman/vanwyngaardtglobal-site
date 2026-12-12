@@ -19,30 +19,26 @@ const siteShifts = [
 ];
 
 test('SOS on a job -> active managers + that job team, never the sender', () => {
-  assert.deepEqual(resolveSosRecipients({ type: 'sos', siteId: 's1', senderId: 'daniel', staff, siteShifts }), ['ana', 'jack', 'mgr2']);
+  assert.deepEqual(resolveSosRecipients({ siteId: 's1', senderId: 'daniel', staff, siteShifts }), ['ana', 'jack', 'mgr2']);
 });
 test('SOS off a job -> managers only', () => {
-  assert.deepEqual(resolveSosRecipients({ type: 'sos', siteId: null, senderId: 'other', staff }), ['jack', 'mgr2']);
-});
-test('duress -> managers only, even on a job', () => {
-  assert.deepEqual(resolveSosRecipients({ type: 'duress', siteId: 's1', senderId: 'daniel', staff, siteShifts }), ['jack', 'mgr2']);
+  assert.deepEqual(resolveSosRecipients({ siteId: null, senderId: 'other', staff }), ['jack', 'mgr2']);
 });
 test('a manager raising SOS is not alarmed themselves', () => {
-  assert.deepEqual(resolveSosRecipients({ type: 'sos', siteId: null, senderId: 'jack', staff }), ['mgr2']);
+  assert.deepEqual(resolveSosRecipients({ siteId: null, senderId: 'jack', staff }), ['mgr2']);
 });
 
-test('payload: lock screen shows who + type only, never a location', () => {
-  const p = sosPayload({ alert: { id: 'sos-1', type: 'sos', geo: { lat: 51.5, lng: -0.1 } }, senderName: 'Daniel Okafor' });
+test('payload: lock screen shows who only, never a location', () => {
+  const p = sosPayload({ alert: { id: 'sos-1', geo: { lat: 51.5, lng: -0.1 } }, senderName: 'Daniel Okafor' });
   assert.equal(p.title, 'SOS – Daniel Okafor');
   assert.equal(p.kind, 'sos'); assert.equal(p.tag, 'sos-sos-1'); assert.equal(p.url, './index.html?open=sos&id=sos-1');
+  assert.deepEqual(Object.keys(p).sort(), ['body', 'kind', 'tag', 'title', 'url']);
   assert.ok(!/51\.5|-0\.1/.test(JSON.stringify(p)));
-  const d = sosPayload({ alert: { id: 'sos-2', type: 'duress' }, senderName: 'Daniel Okafor' });
-  assert.equal(d.title, 'DURESS (silent) – Daniel Okafor'); assert.match(d.body, /do NOT call/); assert.equal(d.sos, 'duress');
-  assert.match(sosPayload({ alert: { id: 'x', type: 'sos' }, senderName: 'A', repeat: true }).body, /Still not acknowledged/);
+  assert.match(sosPayload({ alert: { id: 'x' }, senderName: 'A', repeat: true }).body, /Still not acknowledged/);
 });
 
 const now = Date.parse('2026-12-11T12:00:00Z');
-const alert = (o = {}) => ({ id: 'sos-1', staffId: 'daniel', type: 'sos', status: 'open', createdAt: '2026-12-11T11:59:00Z', ...o });
+const alert = (o = {}) => ({ id: 'sos-1', staffId: 'daniel', status: 'open', createdAt: '2026-12-11T11:59:00Z', ...o });
 test('first alarm: only the sender can trigger it; never for old or resolved alerts', () => {
   assert.deepEqual(sosDecision({ alert: alert(), callerId: 'daniel', sent: null, now }), { ok: true, repeat: false });
   assert.equal(sosDecision({ alert: alert(), callerId: 'jack', sent: null, now }).why, 'forbidden');

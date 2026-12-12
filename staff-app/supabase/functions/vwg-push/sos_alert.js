@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 Jack van Wyngaardt. All rights reserved.
  * Proprietary and confidential. Licensed to Van Wyngaardt Global Ltd. See LICENSE.txt. */
-// Pure logic for SOS / duress alarms (topic 'sos', build 32), kept free of Deno/DB code so it can be
+// Pure logic for SOS alarms (topic 'sos', build 32), kept free of Deno/DB code so it can be
 // unit-tested with plain node (sos_alert.test.mjs). vwg-push/index.ts loads the rows and calls these.
 import { resolveRecipients } from './message_alert.js';
 
@@ -16,29 +16,25 @@ export const SOS_ALERT = {
 
 /**
  * Who gets the alarm, never the sender:
- *   'sos'    -> active managers + the team on the same job (site:<siteId> rules, as for that site's group chat:
- *               shift there from yesterday onwards, onboarding approved, job-only people within 24 h of the shift);
- *   'duress' -> active managers only (colleagues on site might react and give it away).
+ *   on a job  -> active managers + the team on the same job (site:<siteId> rules, as for that site's group chat:
+ *                shift there from yesterday onwards, onboarding approved, job-only people within 24 h of the shift);
+ *   otherwise -> active managers.
  * Mirrors the read rules in sos_recce.sql.
  */
-export function resolveSosRecipients({ type, siteId, senderId, staff, siteShifts = [] }) {
-  const t = type === 'duress' ? 'duress' : 'sos';
-  if (t === 'sos' && siteId) return resolveRecipients({ thread: 'site:' + siteId, senderId, staff, siteShifts });
+export function resolveSosRecipients({ siteId, senderId, staff, siteShifts = [] }) {
+  if (siteId) return resolveRecipients({ thread: 'site:' + siteId, senderId, staff, siteShifts });
   return (staff || []).filter((s) => s && s.active !== false && s.isAdmin && s.id !== senderId).map((s) => s.id).sort();
 }
 
 /** Lock-screen text: who and what only. The location is only ever shown inside the app. */
 export function sosPayload({ alert, senderName, repeat = false }) {
-  const duress = alert.type === 'duress';
   const who = String(senderName || 'A staff member').trim();
   return {
-    title: `${duress ? 'DURESS (silent)' : 'SOS'} – ${who}`.slice(0, 120),
-    body: duress ? 'Silent alarm: do NOT call or message them. Open VWG Staff / HQ now.'
-      : `${repeat ? 'Still not acknowledged. ' : ''}Tap to open VWG Staff and acknowledge.`,
+    title: `SOS – ${who}`.slice(0, 120),
+    body: `${repeat ? 'Still not acknowledged. ' : ''}Tap to open VWG Staff and acknowledge.`,
     url: './index.html?open=sos&id=' + encodeURIComponent(alert.id),
     tag: ('sos-' + alert.id).slice(0, 64),
     kind: 'sos',
-    sos: duress ? 'duress' : 'sos',
   };
 }
 

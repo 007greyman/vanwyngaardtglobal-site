@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Jack van Wyngaardt. All rights reserved.
 # Proprietary and confidential. Licensed to Van Wyngaardt Global Ltd. See LICENSE.txt.
-# Build 32 browser tests: SOS / duress, emergency services finder, route recce.
+# Build 32 browser tests: SOS, emergency services finder, route recce.
 # Playwright (Python), demo mode + a mocked Supabase; OpenStreetMap services (Overpass, OSRM, Nominatim) are mocked.
 #   cd staff-app && python -m http.server 8792
 #   python tests/test_b32.py http://127.0.0.1:8792/ <screenshot folder>
@@ -51,17 +51,6 @@ SB_MOCK = """
 """
 
 # ---------- OpenStreetMap mocks ----------
-def node(i, lat, lng, **tags):
-    return {'type': 'node', 'id': i, 'lat': lat, 'lon': lng, 'tags': tags}
-OVERPASS_3KM = [node(1, 51.5110, -0.1150, amenity='hospital', emergency='yes', name='St Thomas Mock A&E', phone='+44 20 7188 7188', **{'addr:street': 'Westminster Bridge Road', 'addr:city': 'London', 'addr:postcode': 'SE1 7EH'}),
-                node(2, 51.5120, -0.1250, amenity='police', name='Charing Cross Police Station'),
-                node(3, 51.5090, -0.1300, amenity='fire_station', name='Soho Fire Station'),
-                node(4, 51.5000, -0.1100, amenity='fire_station', name='Lambeth Fire Station')]
-OVERPASS_10KM = OVERPASS_3KM + [
-    {'type': 'way', 'id': 11, 'center': {'lat': 51.5112, 'lon': -0.1152}, 'tags': {'amenity': 'hospital', 'emergency': 'yes', 'name': 'St Thomas Mock A&E'}},  # duplicate of node 1
-    node(12, 51.5250, -0.1350, amenity='hospital', emergency='yes', name='UCH Mock A&E'),
-    node(13, 51.5300, -0.1000, amenity='hospital', name='Mock Eye Hospital'),
-    node(14, 51.4950, -0.1400, amenity='police', name='Belgravia Police Station')]
 ROUTE_PTS = [(51.5104, -0.1204), (51.5080, -0.0900), (51.5060, -0.0600), (51.5040, -0.0300), (51.5030, 0.0030)]
 def coords(pts, dlat=0.0):
     return [[lng, lat + dlat] for lat, lng in pts]
@@ -69,32 +58,28 @@ OSRM_ROUTE = {'code': 'Ok', 'routes': [
     {'distance': 12400.4, 'duration': 1500.2, 'legs': [{'summary': 'The Strand, A3211'}], 'geometry': {'type': 'LineString', 'coordinates': coords(ROUTE_PTS)}},
     {'distance': 13900.0, 'duration': 1700.0, 'legs': [{'summary': 'A3, A200'}], 'geometry': {'type': 'LineString', 'coordinates': coords(ROUTE_PTS, -0.006)}},
     {'distance': 15100.0, 'duration': 1900.0, 'legs': [{'summary': 'A501, A13'}], 'geometry': {'type': 'LineString', 'coordinates': coords(ROUTE_PTS, 0.008)}}]}
-OVERPASS_ROUTE = [node(21, 51.5070, -0.0750, amenity='hospital', emergency='yes', name='Guy\'s Mock A&E'),
-                  node(22, 51.5050, -0.0450, amenity='police', name='Wapping Mock Police'),
-                  node(23, 51.5300, -0.0450, amenity='fire_station', name='Far Away Fire Station')]  # > 1 km off every route
 NOMINATIM = {'savoy hotel, london': (51.5104, -0.1204, 'The Savoy, Strand, London WC2R 0EZ'), 'o2 arena, london': (51.5030, 0.0030, 'The O2, Peninsula Square, London SE10 0DX'),
-             'sw1a 1aa': (51.5010, -0.1416, 'Buckingham Palace, London SW1A 1AA')}
+             'sw1a 1aa': (51.5010, -0.1416, 'Buckingham Palace, London SW1A 1AA'), 'rome': (41.8933, 12.4829, 'Roma, Lazio, Italia')}
 
 class Net:
     def __init__(self):
-        self.overpass = []; self.osrm = []; self.nominatim = []; self.fail_overpass = False
+        self.overpass = []; self.osrm = []; self.nominatim = []; self.list = 'ok'; self.fail_table = False
     def handle(self, r):
         u = r.request.url
+        if 'uk-services.json' in u and self.list != 'ok':
+            if self.list == 'down': r.fulfill(status=504, body='Gateway Timeout')
+            else: r.fulfill(status=200, content_type='application/json', body=json.dumps({'date': '2026-12-12', 'ae': [], 'police': [], 'fire': [], 'uk': []}))
+            return True
         if not any(k in u for k in ('overpass', 'router.project-osrm.org', 'nominatim')): return None
         self._handle(r); return True
     def _handle(self, r):
         u = r.request.url
         if 'overpass' in u:
-            body = urllib.parse.parse_qs(r.request.post_data or '').get('data', [''])[0]
-            self.overpass.append({'url': u, 'q': body, 'ref': r.request.headers.get('referer')})
-            if self.fail_overpass: return r.fulfill(status=504, body='Gateway Timeout')
-            if 'around:1000,' in body: els = OVERPASS_ROUTE
-            elif 'around:10000' in body: els = OVERPASS_10KM
-            else: els = OVERPASS_3KM
-            return r.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'elements': els}))
+            self.overpass.append(u); return r.abort()
         if 'router.project-osrm.org' in u:
             self.osrm.append(u)
             if '/table/' in u:
+                if self.fail_table: return r.abort()
                 n = len(u.split('/table/v1/driving/')[1].split('?')[0].split(';'))
                 return r.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'code': 'Ok', 'durations': [[0] + [240 + 60 * i for i in range(n - 1)]], 'distances': [[0] + [1500 + 400 * i for i in range(n - 1)]]}))
             return r.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(OSRM_ROUTE))
@@ -203,7 +188,7 @@ with sync_playwright() as p:
     # ---------- hold 2 s -> let it send ----------
     hold(page, '.sos-fab', 2100); page.clock.run_for(5500); page.wait_for_timeout(200); page.clock.run_for(500); page.wait_for_timeout(200)
     al = sos_list(page)
-    check('after 5 s: one SOS alert record', len(al) == 1 and al[0]['type'] == 'sos' and al[0]['status'] == 'open' and al[0]['staffId'] == ids['daniel'], al)
+    check('after 5 s: one SOS alert record', len(al) == 1 and 'type' not in al[0] and al[0]['status'] == 'open' and al[0]['staffId'] == ids['daniel'], al)
     a1 = al[0]
     check('alert has site, time, position, log', a1.get('siteId') == dsite and a1.get('createdAt') and a1.get('geo') and abs(a1['geo']['lat'] - 51.5104) < 1e-4 and a1['log'][0]['ev'] == 'SOS raised', a1)
     shares = [s for s in stored(page)['liveShares'] if s.get('sos') == a1['id']]
@@ -255,81 +240,101 @@ with sync_playwright() as p:
     check('resolve: SOS live share stopped, trail emptied', sh.get('stoppedAt') and sh.get('trail') == [], sh)
     check('resolve: SOS screen back to the hold button, no strip', page.query_selector('.sos-big') and not page.query_selector('.sos-strip'))
 
-    # ---------- duress (silent) ----------
+    # ---------- Welfare Check: exactly as before build 32 (a tap and a long press are the same normal OK) ----------
     nav(page, 'welfare')
-    page.click('.welfare-btn'); page.clock.run_for(4000); page.wait_for_timeout(100)
-    check('quick tap on I\'M OK = normal OK, no duress', not [x for x in sos_list(page) if x['type'] == 'duress'] and stored(page)['welfare'][-1]['status'] == 'ok')
-    nw = len(stored(page)['welfare']); nmsg = len(stored(page)['messages'])
-    before = page.inner_text('#app')
-    hold(page, '.welfare-btn', 3100); page.clock.run_for(5000); page.wait_for_timeout(300); page.clock.run_for(300); page.wait_for_timeout(100)
-    du = [x for x in sos_list(page) if x['type'] == 'duress']
-    check('3 s hold on I\'M OK raises a duress alert', len(du) == 1 and du[0]['status'] == 'open' and du[0]['staffId'] == ids['daniel'], du)
-    check('duress: looks like a normal welfare check (OK record + same toast)', len(stored(page)['welfare']) == nw + 1 and stored(page)['welfare'][-1]['status'] == 'ok' and 'Welfare check recorded' in page.inner_text('#toast'))
-    after = page.inner_text('#app')
-    check('duress: nothing alarming on the sender\'s screen (same page, no overlay/strip)', 'Welfare Check' in page.inner_text('.topbar') and not re.search(r'DURESS|SOS ACTIVE|duress|alert', after) and not page.query_selector('.sos-cd, .sos-alarm, .sos-strip'), after[:300])
-    check('duress: no message posted anywhere', len(stored(page)['messages']) == nmsg)
-    dsh = [s for s in stored(page)['liveShares'] if s.get('sos') == du[0]['id']]
-    check('duress: silent live share to a manager (location already allowed)', len(dsh) == 1 and dsh[0]['thread'].startswith('dm:') and ids['jack'] in dsh[0]['thread'], dsh)
-    check('duress: no occurrence log line about it', not any('uress' in o['text'] or 'SOS raised' in o['text'] and o['time'] > du[0]['createdAt'] for o in stored(page)['occurrences']))
-    page.screenshot(path=SHOTS + '/07_duress_sender_looks_normal.png')
-    nav(page, 'sos')
-    check('duress never listed on the sender\'s SOS screen', 'DURESS' not in page.inner_text('#app') and page.query_selector('.sos-big'))
-    logout(page); login(page, 'liam@vanwyngaardtglobal.com'); page.clock.run_for(300); page.wait_for_timeout(200)
-    check('duress NOT shown to the teammate on site', not page.query_selector('.sos-alarm'))
+    wb = page.query_selector('.welfare-btn')
+    check('welfare: plain button, only its action', page.evaluate("(b) => Object.keys(b.dataset).join()", wb) == 'action')
+    nsos = len(sos_list(page)); nsh = len(stored(page)['liveShares'])
+    for label, act in (('tap', lambda: page.click('.welfare-btn')), ('3 s press', lambda: hold(page, '.welfare-btn', 3100)), ('6 s press', lambda: hold(page, '.welfare-btn', 6000))):
+        nw = len(stored(page)['welfare']); no = len(stored(page)['occurrences'])
+        act(); page.clock.run_for(1000); page.wait_for_timeout(200)
+        w = stored(page)['welfare']; oc = stored(page)['occurrences']
+        check(f'welfare {label}: one OK record with position, one log line, normal message', len(w) == nw + 1 and w[-1]['status'] == 'ok' and w[-1]['geo'] and sorted(w[-1]) == ['geo', 'id', 'staffId', 'status', 'time'] and len(oc) == no + 1 and 'Welfare check: OK' in [o['text'] for o in oc] and 'Welfare check recorded' in page.inner_text('#toast'), w[-1])
+    check('welfare: no alert, no live share from any of them', len(sos_list(page)) == nsos and len(stored(page)['liveShares']) == nsh and not page.query_selector('.sos-cd, .sos-alarm, .sos-strip'))
+    page.clock.run_for(6000); page.wait_for_timeout(400); page.screenshot(path=SHOTS + '/07_welfare_check.png')
+
+    # ---------- a manager ends an SOS ----------
+    hold(page, '.sos-fab', 2100); page.clock.run_for(5600); page.wait_for_timeout(300); page.clock.run_for(300)
+    m1 = [x for x in sos_list(page) if x['status'] == 'open'][0]
     logout(page); login(page, 'jack@vanwyngaardtglobal.com'); page.clock.run_for(300); page.wait_for_timeout(300)
-    al_txt = page.inner_text('.sos-alarm') if page.query_selector('.sos-alarm') else ''
-    check('manager: DURESS (silent) alarm with do-not-call warning', 'DURESS (silent) – Daniel Okafor' in al_txt and 'Do NOT call or message Daniel' in al_txt, al_txt)
-    check('duress alarm: no "Call Daniel" button', not page.query_selector('.sos-alarm a.sa-call'))
-    page.clock.run_for(1500); page.wait_for_timeout(1200)
-    page.screenshot(path=SHOTS + '/08_duress_manager_alarm.png')
+    check('manager: SOS alarm with Call button', 'SOS – Daniel Okafor' in page.inner_text('.sos-alarm') and page.query_selector('.sos-alarm a.sa-call'))
+    page.clock.run_for(1500); page.wait_for_timeout(1200); page.screenshot(path=SHOTS + '/08_manager_alarm.png')
     page.click('.sos-alarm [data-action=sos-hide]'); page.clock.run_for(200); page.wait_for_timeout(100)
-    check('Hide: alarm closes, red strip stays until acknowledged', not page.query_selector('.sos-alarm') and 'DURESS' in page.inner_text('.sos-strip'))
+    check('Hide: alarm closes, red strip stays until acknowledged', not page.query_selector('.sos-alarm') and 'SOS' in page.inner_text('.sos-strip'))
     page.click('.sos-strip'); page.clock.run_for(200); page.wait_for_timeout(200)
-    page.click('[data-action=sos-ack][data-id="%s"]' % du[0]['id']); page.clock.run_for(200); page.wait_for_timeout(100)
-    page.click('[data-action=sos-resolve][data-id="%s"]' % du[0]['id']); page.wait_for_timeout(100)
+    page.click('[data-action=sos-ack][data-id="%s"]' % m1['id']); page.clock.run_for(200); page.wait_for_timeout(100)
+    page.click('[data-action=sos-resolve][data-id="%s"]' % m1['id']); page.wait_for_timeout(100)
     page.fill('#sheet-root textarea[name=note]', 'Called police, Daniel safe'); page.click('#sheet-root button[type=submit]'); page.clock.run_for(300); page.wait_for_timeout(100)
-    du = [x for x in sos_list(page) if x['type'] == 'duress'][0]
-    check('manager acknowledges + resolves duress, logged', du['status'] == 'resolved' and du['resolvedBy'] == ids['jack'] and [l['ev'] for l in du['log']] == ['duress raised', 'acknowledged', 'resolved'], du['log'])
+    m1 = [x for x in sos_list(page) if x['id'] == m1['id']][0]
+    check('manager acknowledges + resolves, logged', m1['status'] == 'resolved' and m1['resolvedBy'] == ids['jack'] and [l['ev'] for l in m1['log']] == ['SOS raised', 'acknowledged', 'resolved'], m1['log'])
 
     # ---------- one more open SOS for the HQ console ----------
     logout(page); login(page, 'daniel@vanwyngaardtglobal.com')
     hold(page, '.sos-fab', 2100); page.clock.run_for(5600); page.wait_for_timeout(300); page.clock.run_for(300)
-    a2 = [x for x in sos_list(page) if x['type'] == 'sos' and x['status'] == 'open'][0]
+    a2 = [x for x in sos_list(page) if x['status'] == 'open'][0]
     store = page.evaluate("localStorage.getItem('vwg-staff-v2')")
 
     # ---------- Emergency services finder ----------
-    nav(page, 'sos'); page.click('.sos-links [data-action=em-here]'); page.clock.run_for(300)
-    for _ in range(20):
-        page.wait_for_timeout(100); page.clock.run_for(200)
-        if page.query_selector('.em-item'): break
-    txt = page.inner_text('#app')
+    def find(act, want='.em-item, .em-err, .em-google'):
+        act(); page.clock.run_for(300)
+        for _ in range(25):
+            page.wait_for_timeout(100); page.clock.run_for(200)
+            if page.query_selector(want) and not page.query_selector('.em-busy'): break
+        page.wait_for_timeout(200); page.clock.run_for(200); return page.inner_text('#app')
+    def at(lat, lng): page.evaluate("([a, b]) => { window.__geo.lat = a; window.__geo.lng = b; }", [lat, lng])
+    here = lambda: page.click('.pad > [data-action=em-here]')
+    nav(page, 'sos'); txt = find(lambda: page.click('.sos-links [data-action=em-here]'))
     check('finder: 999 and 112 at the top', page.query_selector('.em-calls a[href="tel:999"]') and page.query_selector('.em-calls a[href="tel:112"]'))
-    check('finder: widened 3 km -> 10 km when fewer than 2 of a kind', len(net.overpass) == 2 and 'around:3000' in net.overpass[0]['q'] and 'around:10000' in net.overpass[1]['q'], [o['q'][:80] for o in net.overpass])
-    check('finder: A&E first, other hospitals separate, police + fire', txt.index('A&E (emergency department)') < txt.index('Police stations') < txt.index('Fire stations') < txt.index('Other hospitals') and 'Mock Eye Hospital' in txt.split('Other hospitals')[1] and 'UCH Mock A&E' in txt.split('A&E (emergency department)')[1].split('Police stations')[0], txt[:900])
-    check('finder: duplicates merged (node + building)', txt.count('St Thomas Mock A&E') == 1)
-    check('finder: distance + drive time + address + phone', re.search(r'\d+(\.\d)? (km|m) straight line · ~\d+ min drive', txt) and 'Westminster Bridge Road' in txt and '+44 20 7188 7188' in txt)
-    check('finder: Navigate (Google + Apple) and Call buttons', page.query_selector('.em-item a[href*="google.com/maps/dir"]') and page.query_selector('.em-item a[href*="maps.apple.com"]') and page.query_selector('.em-item a[href="tel:+442071887188"]'))
-    check('finder: OpenStreetMap credit', '© OpenStreetMap contributors' in txt)
-    check('finder: polite Referer sent', all(o['ref'] and o['ref'].startswith(BASE.rstrip('/')) for o in net.overpass), [o['ref'] for o in net.overpass])
+    check('finder: A&E, then police, then fire, 5 of each', txt.index('24-hour A&E') < txt.index('Police stations') < txt.index('Fire stations') and len(page.query_selector_all('.em-item')) == 15)
+    check('finder (Strand): right places', all(k in txt for k in ("St Thomas' Hospital", 'SE1 7EH', 'University College Hospital', 'Charing Cross Police Station', 'Soho Fire Station')), txt[:1500])
+    check('finder: distance + drive time', re.search(r'\d+(\.\d)? (km|m) straight line · ~\d+ min drive', txt))
+    check('finder: Navigate by name + postcode for A&E, by position for police/fire', page.query_selector('.em-item a[href*="destination=St%20Thomas"][href*="SE1%207EH"]') and page.query_selector('.em-item a[href*="maps.apple.com"]') and page.evaluate("[...document.querySelectorAll('.em-item')].slice(5).every((e) => /destination=-?\\d+\\.\\d+,-?\\d/.test(e.querySelector('a').href))"))
+    check('finder: list date, police hours warning, credits', 'List dated 12 December 2026' in txt and 'Check opening hours before you travel' in txt and 'Open Government Licence' in txt and '© OpenStreetMap contributors' in txt)
+    check('finder: Google Maps search buttons for UK users too', len(page.query_selector_all('.em-google a[href*="google.com/maps/search/?api=1"]')) == 2)
+    check('finder: fits the phone', page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
     check('finder: drive times from one OSRM table request', len([u for u in net.osrm if '/table/' in u]) == 1)
-    page.screenshot(path=SHOTS + '/09_finder_results.png', full_page=True)
-    n0 = len(net.overpass); page.click('.pad > [data-action=em-here]'); page.clock.run_for(500)
-    for _ in range(10):
-        page.wait_for_timeout(100); page.clock.run_for(200)
-        if page.query_selector('.em-item'): break
-    check('finder: cached for the same spot (no new Overpass request)', len(net.overpass) == n0 and page.query_selector('.em-item'))
-    net.fail_overpass = True; page.evaluate("window.__geo.lat = 52.0; window.__geo.lng = -1.0")
-    page.click('.pad > [data-action=em-here]'); page.clock.run_for(500)
-    for _ in range(20):
-        page.wait_for_timeout(100); page.clock.run_for(300)
-        if page.query_selector('.em-err'): break
-    check('finder: friendly error when the service fails (both mirrors tried)', page.query_selector('.em-err') and 'Call 999 or 112' in page.inner_text('.em-err') and len(net.overpass) == n0 + 2, page.inner_text('#app')[:300])
-    net.fail_overpass = False; page.evaluate("window.__geo.lat = 51.5104; window.__geo.lng = -0.1204")
-    page.fill('#em-q', 'SW1A 1AA'); page.press('#em-q', 'Enter'); page.clock.run_for(1500)
-    for _ in range(20):
-        page.wait_for_timeout(100); page.clock.run_for(300)
-        if page.query_selector('.em-item'): break
-    check('finder: typed address geocoded (Nominatim) and searched', net.nominatim and net.nominatim[-1]['q'] == 'sw1a 1aa' and page.query_selector('.em-item') and 'Nearest to SW1A 1AA' in page.inner_text('.em-for'))
+    page.clock.run_for(6000); page.wait_for_timeout(300); page.screenshot(path=SHOTS + '/09_finder_phone.png'); page.screenshot(path=SHOTS + '/09_finder_results.png', full_page=True)
+    net.fail_table = True; txt = find(here); net.fail_table = False
+    check('finder: no drive times -> list still there', len(page.query_selector_all('.em-item')) == 15 and 'min drive' not in txt and 'not across water' in txt)
+    at(54.5973, -5.9301); txt = find(here)
+    check('finder (Belfast): Belfast A&E and police, hours shown, no Scottish stations, fire gap said', 'Royal Victoria Hospital, Belfast' in txt and 'Published front desk hours' in txt and 'no fire stations in Northern Ireland' in txt and len(page.query_selector_all('.em-item')) == 10 and 'Stranraer' not in txt, txt[:1500])
+    at(60.155, -1.145); txt = find(here)
+    check('finder (Shetland): nearest shown however far', 'Gilbert Bain' in txt and len(page.query_selector_all('.em-item')) == 15)
+    for name, la, ln in (('Rome', 41.9028, 12.4964), ('Paris', 48.8566, 2.3522), ('Calais', 50.9513, 1.8587), ('Dublin', 53.3498, -6.2603), ('New York', 40.7128, -74.006)):
+        at(la, ln); txt = find(here)
+        gb = page.query_selector_all('.em-google a')
+        check(f'finder ({name}): 112 first and only, Google buttons at the spot, never "none"', page.get_attribute('.em-calls a', 'href') == 'tel:112' and len(page.query_selector_all('.em-calls a')) == 1 and len(gb) == 2 and f'near%20{la}' in gb[0].get_attribute('href') and not page.query_selector('.em-item') and not re.search(r'none|not found|no hospital', txt, re.I), txt[:600])
+        if name == 'Rome': page.screenshot(path=SHOTS + '/09_finder_rome.png')
+    check('finder: Google link is the documented search form', re.match(r'https://www\.google\.com/maps/search/\?api=1&query=hospital%20emergency%20department%20near%20', gb[0].get_attribute('href')))
+    at(51.5104, -0.1204)
+    # a failed or damaged list is an error, never "none", and is never remembered
+    page.reload(); page.clock.run_for(800); page.wait_for_timeout(400)
+    for kind in ('down', 'broken'):
+        net.list = kind; nav(page, 'sos'); txt = find(lambda: page.click('.sos-links [data-action=em-here]'))
+        check(f'finder (list {kind}): error with 999/112 + Google buttons, no "none"', page.query_selector('.em-err') and 'Call 999 or 112' in txt and len(page.query_selector_all('.em-google a')) == 2 and not page.query_selector('.em-item') and not re.search(r'none|not on our list', txt, re.I), txt[:500])
+        check(f'finder (list {kind}): nothing saved on the phone about it', not re.search(r'svc:', page.evaluate("localStorage.getItem('vwg-osm-cache') || ''")))
+    nav(page, 'runsheet'); page.click('.leg [data-action=rc-new]'); page.clock.run_for(200); page.wait_for_timeout(100)
+    page.click('[data-action=rc-plan]')
+    for _ in range(40):
+        page.clock.run_for(400); page.wait_for_timeout(100)
+        if page.query_selector('.rc-route') and not page.query_selector('.em-busy'): break
+    txt = page.inner_text('#app'); check('recce (list broken): "not checked", never "none"', 'were not checked for this route' in txt and 'within 1 km of this route' not in txt, txt[:900])
+    page.click('[data-action=rc-save]'); page.clock.run_for(300); page.wait_for_timeout(200)
+    bad = stored(page)['recces'][0]
+    check('recce (list broken): saved as not checked', all(r['svc'] == 'failed' and r['services'] == [] for r in bad['routes']))
+    page.click('[data-action=rc-print]'); page.clock.run_for(800); page.wait_for_timeout(300)
+    check('recce (list broken): print says not checked', 'were not checked for this route' in page.inner_text('.print-doc') and 'None on our list' not in page.inner_text('.print-doc'))
+    page.evaluate("(id) => { const d = JSON.parse(localStorage.getItem('vwg-staff-v2')); d.recces = d.recces.filter((r) => r.id !== id); localStorage.setItem('vwg-staff-v2', JSON.stringify(d)); const c = JSON.parse(localStorage.getItem('vwg-osm-cache') || '{}'); for (const k in c) if (k.startsWith('geo:')) delete c[k]; localStorage.setItem('vwg-osm-cache', JSON.stringify(c)); }", bad['id'])
+    net.list = 'ok'; page.reload(); page.clock.run_for(800); page.wait_for_timeout(400)
+    nav(page, 'sos'); txt = find(lambda: page.click('.sos-links [data-action=em-here]'))
+    check('finder: works again straight after a failure', len(page.query_selector_all('.em-item')) == 15)
+    page.fill('#em-q', 'SW1A 1AA'); txt = find(lambda: page.press('#em-q', 'Enter'))
+    check('finder: typed address found, shows what was found', net.nominatim[-1]['q'] == 'sw1a 1aa' and 'Nearest to SW1A 1AA' in txt and 'Found: Buckingham Palace' in txt and 'St Thomas' in txt)
+    page.fill('#em-q', 'Rome'); txt = find(lambda: page.press('#em-q', 'Enter'))
+    check('finder: typed foreign city -> outside the UK', 'Rome is outside the UK' in txt and len(page.query_selector_all('.em-google a')) == 2, txt[:400])
+    page.fill('#em-q', 'zzz nowhere'); txt = find(lambda: page.press('#em-q', 'Enter'))
+    check('finder: unknown address -> error + Google buttons', 'could not find' in txt and len(page.query_selector_all('.em-google a')) == 2)
+    check('finder: never calls Overpass', not net.overpass, net.overpass)
 
     # ---------- Route recce from a run-sheet leg ----------
     nav(page, 'runsheet')
@@ -347,11 +352,9 @@ with sync_playwright() as p:
     check('recce: 3 routes listed with distance + time', len(page.query_selector_all('.rc-route')) == 3 and '12 km · 25 min' in page.inner_text('.rc-route.main'), repr(page.inner_text('.rc-route.main')[:300]) if page.query_selector('.rc-route.main') else '')
     page.clock.run_for(1500); page.wait_for_timeout(1500); page.clock.run_for(500); page.wait_for_timeout(500)
     check('recce map: main route (gold) + 2 alternates drawn', len(page.query_selector_all('#rc-map path.rc-line-main')) == 1 and len(page.query_selector_all('#rc-map path.rc-line-alt')) == 2 and page.get_attribute('#rc-map path.rc-line-main', 'stroke').lower() == '#c4a36a', [x.get_attribute('stroke') for x in page.query_selector_all('#rc-map path.rc-line')])
-    rq = [o['q'] for o in net.overpass if 'around:1000,' in o['q']]
-    check('recce: one Overpass query along the 3 (simplified) routes', len(rq) == 1 and rq[0].count('around:1000,') == 3)
     main_txt = page.inner_text('.rc-route.main')
-    check('recce: A&E + police within 1 km listed with distance along route; far one left out', "Guy's Mock A&E" in main_txt and 'Wapping Mock Police' in main_txt and 'Far Away Fire Station' not in main_txt and re.search(r'at \d+(\.\d)? km', main_txt), main_txt[:500])
-    check('recce map: service dots for the main route', len(page.query_selector_all('#rc-map path.rc-svc-dot')) == 2)
+    check('recce: stations within 1 km listed with distance along the route, far ones left out', 'Soho Fire Station' in main_txt and 'Lambeth' not in main_txt and 'University College' not in main_txt and 'Charing Cross Police Station' in main_txt and re.search(r'at \d+(\.\d)? km', main_txt) and 'List dated 12 December 2026' in main_txt and not page.query_selector('.rc-route .em-err'), main_txt[:900])
+    check('recce map: service dots for the main route', len(page.query_selector_all('#rc-map path.rc-svc-dot')) > 0)
     page.fill('[data-rc-note="0:choke"]', 'Strand roadworks near Charing Cross')
     page.fill('[data-rc-note="0:drop"]', 'Drop-off at Entrance D, Peninsula Square')
     page.fill('[data-rc-note="0:haven"]', "Guy's A&E; Wapping police")
@@ -375,7 +378,7 @@ with sync_playwright() as p:
     page.click('[data-action=rc-print]'); page.clock.run_for(1500); page.wait_for_timeout(1500); page.clock.run_for(500); page.wait_for_timeout(500)
     ptxt = page.inner_text('.print-doc')
     check('print view: VWG logo, ROUTE RECCE, title, meta', page.query_selector('.print-doc .pd-head img.logo-img[src="logo.png"]') and 'ROUTE RECCE' in ptxt and 'Savoy Hotel' in ptxt and 'Daniel Okafor' in ptxt)
-    check('print view: routes, services table, notes, photo, footer', 'Route B (main)' in ptxt and "Guy's Mock A&E" in ptxt and 'Strand roadworks' in ptxt and page.query_selector('.pd-photos img') and '© Van Wyngaardt Global' in ptxt and 'OpenStreetMap contributors' in ptxt)
+    check('print view: routes, services table, notes, photo, footer', 'Route B (main)' in ptxt and 'Emergency services list dated 12 December 2026' in ptxt and 'station' in ptxt and 'Strand roadworks' in ptxt and page.query_selector('.pd-photos img') and '© Van Wyngaardt Global' in ptxt and 'OpenStreetMap contributors' in ptxt)
     check('print view: map drawn', len(page.query_selector_all('.print-doc #rc-map path.rc-line')) == 3)
     check('print view: Print / Save as PDF button (hidden when printing)', page.query_selector('.no-print [data-action=print]'))
     page.emulate_media(media='print')
@@ -406,7 +409,7 @@ with sync_playwright() as p:
     check('HQ nav: SOS Alerts with badge', hq.query_selector('.hq-link[data-nav=hq-sos] em.alert'))
     hq.click('.hq-link[data-nav=hq-sos]'); hq.wait_for_timeout(2500)
     check('HQ SOS page: active card with map pin', hq.query_selector('.hq-sos-grid .sos-card.open') and hq.query_selector('.hq-sos-grid .live-map.lm-ready .lm-pin.live'))
-    check('HQ SOS page: last 30 days table has the resolved SOS + duress', 'DURESS (silent)' in hq.inner_text('.hq-table') and 'Called police, Daniel safe' in hq.inner_text('.hq-table'))
+    check('HQ SOS page: last 30 days table has the resolved SOS', 'Called police, Daniel safe' in hq.inner_text('.hq-table'))
     hq.screenshot(path=SHOTS + '/12_hq_sos.png', full_page=True)
     hq.click('.hq-sos-grid [data-action=sos-ack]'); hq.wait_for_timeout(300)
     hq.click('.hq-sos-grid [data-action=sos-resolve]'); hq.wait_for_timeout(200)
@@ -439,7 +442,7 @@ with sync_playwright() as p:
     inv = lambda: nc.evaluate("window.__sb.invokes.filter((i) => i.body && i.body.topic === 'sos')")
     hold(nc, '.sos-fab', 2100); nc.clock.run_for(5600); nc.wait_for_timeout(300); nc.clock.run_for(1000); nc.wait_for_timeout(300); nc.clock.run_for(1000); nc.wait_for_timeout(300)
     ups = nc.evaluate("window.__sb.upserts.filter((u) => u.collection === 'sosAlerts')")
-    check('cloud: SOS saved to the server', len(ups) >= 1 and ups[0]['data']['type'] == 'sos')
+    check('cloud: SOS saved to the server', len(ups) >= 1 and ups[0]['data']['status'] == 'open' and 'type' not in ups[0]['data'])
     sid = ups[0]['id'] if ups else ''
     check('cloud: vwg-push called once with topic sos + alertId (no text, no recipients)', len(inv()) == 1 and inv()[0]['name'] == 'vwg-push' and inv()[0]['body'] == {'topic': 'sos', 'alertId': sid}, inv())
     check('cloud: no separate message alert for the SOS card', not nc.evaluate("window.__sb.invokes.filter((i) => i.body && i.body.topic === 'message').length"))
@@ -456,12 +459,17 @@ with sync_playwright() as p:
     check('cloud: sender phone buzzes + toast on acknowledgement', nc.evaluate("window.__vib.some((v) => Array.isArray(v) && v[0] === 150)"))
     n = len(inv()); nc.clock.run_for(130000); nc.wait_for_timeout(200)
     check('cloud: no more re-alerts once acknowledged', len(inv()) == n, len(inv()))
-    # duress in cloud mode: alarm sent silently, no toast about saving
-    nav(nc, 'welfare'); hold(nc, '.welfare-btn', 3100); nc.clock.run_for(5000); nc.wait_for_timeout(300); nc.clock.run_for(1000); nc.wait_for_timeout(300); nc.clock.run_for(1000); nc.wait_for_timeout(200)
-    dups = nc.evaluate("window.__sb.upserts.filter((u) => u.collection === 'sosAlerts' && u.data.type === 'duress')")
-    check('cloud duress: saved + vwg-push called silently', len(dups) >= 1 and any(i['body'] == {'topic': 'sos', 'alertId': dups[0]['id']} for i in inv()))
-    check('cloud duress: screen still the normal welfare page', 'Welfare Check' in nc.inner_text('.topbar') and not re.search(r'DURESS|SOS ACTIVE', nc.inner_text('#app')))
-    nc.screenshot(path=SHOTS + '/13_cloud_duress_sender.png')
+    # somebody else acknowledges and the phone has not heard yet: "I'm safe" must still get through, and keep their acknowledgement
+    nc.evaluate("(id) => { const r = window.__sb.rows.find((x) => x.collection === 'sosAlerts' && x.id === id); const d = JSON.parse(JSON.stringify(r.data)); d.acks.push({ by: 'colleague', at: new Date().toISOString() }); d.log.push({ t: new Date().toISOString(), by: 'colleague', ev: 'acknowledged' }); r.data = d; }", sid)
+    nav(nc, 'sos'); nc.click('.sos-mine [data-action=sos-resolve]'); nc.wait_for_timeout(100); nc.click('#sheet-root button[type=submit]')
+    for _ in range(5): nc.clock.run_for(600); nc.wait_for_timeout(200)
+    srv = nc.evaluate("(id) => window.__sb.rows.find((x) => x.collection === 'sosAlerts' && x.id === id).data", sid)
+    check("cloud: \"I'm safe\" and somebody else's acknowledgement at the same moment are both kept", srv['status'] == 'resolved' and srv['resolvedBy'] == ids['daniel'] and {k['by'] for k in srv['acks']} == {ids['jack'], 'colleague'} and [l['ev'] for l in srv['log']].count('acknowledged') == 2, srv)
+    check('cloud: the alert is over on the sender phone', not nc.query_selector('.sos-strip') and nc.query_selector('.sos-big'))
+    # Welfare Check in cloud mode: a long press is a normal OK, nothing else is sent
+    nav(nc, 'welfare'); ns = nc.evaluate("window.__sb.upserts.filter((u) => u.collection === 'sosAlerts').length"); n = len(inv())
+    hold(nc, '.welfare-btn', 6000); nc.clock.run_for(5000); nc.wait_for_timeout(300); nc.clock.run_for(2000); nc.wait_for_timeout(300)
+    check('cloud welfare: long press saves one OK record, no alert, no push', nc.evaluate("new Set(window.__sb.upserts.filter((u) => u.collection === 'welfare').map((u) => u.id)).size") == 1 and nc.evaluate("window.__sb.upserts.filter((u) => u.collection === 'sosAlerts').length") == ns and len(inv()) == n)
     c2.close()
 
     # ---------- Privacy page: Profile > Privacy, every staff role, small phone ----------
@@ -478,9 +486,8 @@ with sync_playwright() as p:
         check(f'privacy ({role}): link on My Profile', visible(pp, '.pf [data-nav=privacy]'))
         pp.click('.pf [data-nav=privacy]'); pp.clock.run_for(200); pp.wait_for_timeout(200)
         html = pp.inner_html('.privacy-notice'); t = pp.inner_text('.privacy-notice')
-        check(f'privacy ({role}): page shows with every section', 'Privacy' in pp.inner_text('.topbar') and all(k in t for k in ('309A High Road', 'Live location sharing:', 'SOS:', 'Route recces:', 'legitimate interests', 'OpenStreetMap', '90 days', '6 years', '12 months', 'ico.org.uk')), t[:300])
-        hint = re.findall(r"duress|silent|covert|coerc|discreet|hidden|secret|under threat|managers only|welfare|I'M OK|three things|other alert", html + ' ' + t, re.I)
-        check(f'privacy ({role}): no duress wording or hint', not hint, hint)
+        check(f'privacy ({role}): page shows with every section', 'Privacy' in pp.inner_text('.topbar') and all(k in t for k in ('309A High Road', 'While you are on shift:', 'every few minutes', 'Only you and managers can see it', 'It stops when you clock out', 'deleted 90 days after the shift', 'Clocking in, clocking out and welfare checks:', 'Live location sharing:', 'SOS:', 'Route recces:', 'legitimate interests', 'OpenStreetMap', '90 days', '6 years', '12 months', 'ico.org.uk')), t[:300])
+        check(f'privacy ({role}): old untrue sentence gone', 'We do not use the app to track you' not in t and 'never for performance monitoring' not in t)
         check(f'privacy ({role}): fits a 360 px phone, text 16 px', pp.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.privacy-notice *')].every((e) => e.getBoundingClientRect().right <= innerWidth) && parseFloat(getComputedStyle(document.querySelector('.privacy-notice li')).fontSize) >= 16"))
         if role == 'officer':
             pp.clock.run_for(6000); pp.wait_for_timeout(500)  # welcome message gone

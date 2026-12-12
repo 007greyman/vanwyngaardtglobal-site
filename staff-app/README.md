@@ -99,7 +99,7 @@ only when a live-location map is on screen. Map tiles are the standard OpenStree
 and aren't stored by the offline cache. If use grows a lot, move to a paid tile provider to stay within the
 OpenStreetMap tile usage policy.
 
-### SOS and duress alarms (build 32)
+### SOS alarms (build 32)
 
 **SOS.** A red **SOS** button floats on every staff screen (also in the message box, on the full-screen map and as
 a big button on **SOS & Emergency**). **Press and hold for 2 seconds** (a ring fills; a tap does nothing and says
@@ -118,30 +118,30 @@ then **"HQ has seen your SOS – <name> at HH:MM"**. The sender or a manager end
 and a note; everything goes in the alert's log (and the occurrence log). The HQ console has **Monitor → SOS
 Alerts** (active alerts with map, acknowledge, resolve; last 30 days), a red banner and the alarm tone.
 
-**Duress (silent).** For when someone is made to "tell them you're fine": **press and hold the green I'M OK
-button on Welfare Check for 3 seconds.** The phone does exactly what a normal OK does (same record, same
-"Welfare check recorded" message, no countdown, nothing red), and silently raises a duress alert to
-**managers only** (not the site team) with the live location, if location is already allowed on that phone (no
-permission prompt is shown). Managers see **DURESS (silent)** and are told not to call or message the person.
-Only a manager can close a duress alert. Staff must be briefed on this; it is deliberately not explained in the
-app.
+Database setup: `supabase/sos_recce.sql` (then deploy `vwg-push`). **Privacy:** an SOS shares the sender's
+live location automatically for 60 minutes; the staff privacy notice says so.
 
-Database setup: `supabase/sos_recce.sql` (then deploy `vwg-push`). **Privacy:** an SOS (and a duress alert
-where location is already allowed) shares the sender's live location automatically for 60 minutes; the staff
-privacy notice must say so.
-
-**Retention.** `supabase/live_share_retention.sql` adds the nightly job `vwg-live-share-purge`: live shares are
-deleted 90 days after they end, with their saved history (see the notes in the file). The staff privacy notice is
-in the app under **My Profile → Privacy**.
+**Retention.** `supabase/live_share_retention.sql` adds the nightly job `vwg-location-purge`: live shares and the
+positions saved while clocked in are deleted 90 days after they end, with their saved history (see the notes in
+the file). Positions on clock-ins, clock-outs, welfare checks, SOS alerts and recce photos stay with those
+records. The staff privacy notice is in the app under **My Profile → Privacy**.
 
 ### Emergency services finder and route recce (build 32)
 
 **SOS & Emergency → Nearest A&E, police & fire** (also a home tile, and a button on each run-sheet movement):
-999 / 112 at the top, then the nearest A&E (hospitals with an emergency department), police stations, fire
-stations and, separately, other hospitals, around your position, a typed address or a run-sheet address. It looks
-within 3 km and widens to 10 km if it finds fewer than 2 of a kind. Each shows the straight-line distance, an
-estimated drive time, the address and phone when known, **Navigate** (Google Maps / Apple Maps) and **Call**.
-Results are kept on the phone for 24 hours.
+999 / 112 at the top, then the 5 nearest 24-hour A&E departments, police stations and fire stations to your
+position, a typed address or a run-sheet address, with straight-line distance, an estimated drive time and
+**Navigate** (Google Maps / Apple Maps). The list works without signal once the app has been opened online (the
+drive time and typed addresses need a connection). Two buttons open a live Google Maps search for hospitals and
+police. **Outside the UK** the screen puts 112 first and gives only those buttons: it never says "none found". If
+the list can't be loaded it says so, and nothing is kept.
+
+**The list: `uk-services.json`** (the date is shown on screen). Built by `tools/build_uk_services.py` from official
+open data, about every 6 months: NHS England's Type 1 A&E list, Public Health Scotland, StatsWales and NI Direct for
+A&E; Ordnance Survey OpenMap Local for police and fire stations in Great Britain; data.police.uk for Northern
+Ireland police. Children-only departments and those that close at night are left out (reasons in the script). Most
+police stations have no opening hours in open data, so the app says to check. **Northern Ireland fire stations are
+not on the list** (no open data found); the app says so there.
 
 **Route Recce** (side menu, or **Route recce** on a run-sheet movement): pick the start and destination (run
 sheet, your location or a typed address), and the app draws the main route (gold) and up to 2 alternates
@@ -150,12 +150,10 @@ sheet, your location or a typed address), and the app draws the main route (gold
 havens) and photos (stamped with time and GPS). Saved recces are shared with the team on that job and HQ, and
 **Print / PDF** gives a VWG-branded page.
 
-**Fair use.** These use free public OpenStreetMap services, called straight from the phone, only when someone
-asks: Overpass (`overpass-api.de`, then `overpass.kumi.systems` as a fallback) for places, the OSRM demo
-server (`router.project-osrm.org`) for routes and drive times, and Nominatim (`nominatim.openstreetmap.org`)
-for typed addresses, at most one request a second, each answer cached (24 h; addresses 30 days). They have no
-guarantee of service; OpenStreetMap listings can be incomplete, and the app says so. If use grows, move to a
-paid or self-hosted provider. In an emergency, call 999.
+**Fair use.** Two free public OpenStreetMap services are called straight from the phone, only when someone asks:
+the OSRM demo server (`router.project-osrm.org`) for routes and drive times, and Nominatim
+(`nominatim.openstreetmap.org`) for typed addresses, at most one request a second, addresses cached for 30 days.
+They have no guarantee of service. If use grows, move to a paid or self-hosted provider. In an emergency, call 999.
 
 ## Demo logins
 
@@ -234,7 +232,7 @@ python3 -m http.server 8080
 
 Tests: `node --test supabase/functions/vwg-push/message_alert.test.mjs supabase/functions/vwg-push/sos_alert.test.mjs`
 (push rules), and `python tests/test_b32.py http://localhost:8080/ <screenshot folder>` (Playwright for Python;
-SOS / duress, finder and recce in demo mode and against a mocked database, with OpenStreetMap services mocked).
+SOS, finder and recce in demo mode and against a mocked database, with OpenStreetMap services mocked).
 
 ## Phone alerts (managers)
 
