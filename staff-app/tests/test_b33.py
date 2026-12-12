@@ -136,8 +136,10 @@ def everything_stored(pg):
 # Anything from the made-up Google answers that could have been kept: names, lines, times, distances, turns.
 def google_traces(text, adds=(0,)):
     marks = [w for l in G['label'] for w in re.split(r'[ /]', l) if len(w) > 4 and w not in ('Road', 'Upper')] + [groute(i)['line'] for i in range(3)] + ['Entering toll zone', 'Turn left onto', 'This route has tolls'] + [str(x) for x in G['m']]
-    marks += [str(s + a) for s in G['s'] for a in adds] + [str(s) for s in G['typ']] + ['2417', '433,']
-    return [m for m in marks if m in text]
+    marks += [str(s + a) for s in G['s'] for a in adds] + [str(s) for s in G['typ']] + ['2417', '433']
+    # Numbers count as whole numbers only: any 4 digits turn up by chance inside time stamps and ids. Text around a hit is shown.
+    hit = lambda m: re.search(r'(?<![0-9A-Za-z])' + m + r'(?![0-9A-Za-z])', text) if m.isdigit() else re.search(re.escape(m), text)
+    return [(m, text[max(0, h.start() - 30):h.end() + 30]) for m in marks for h in [hit(m)] if h]
 
 with sync_playwright() as p:
     browser = p.chromium.launch(); errors = []; net = Net()
