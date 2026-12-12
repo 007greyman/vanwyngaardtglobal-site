@@ -153,6 +153,38 @@ for typed addresses, at most one request a second, each answer cached (24 h; add
 guarantee of service; OpenStreetMap listings can be incomplete, and the app says so. If use grows, move to a
 paid or self-hosted provider. In an emergency, call 999.
 
+### Live traffic routes with Google (build 33)
+
+When Google is set up, **Route Recce** shows up to 3 routes on a Google map with the live drive time, the typical
+time, the delay, the distance in miles, the arrival time, every turn, a traffic layer and your own position dot.
+**Leave at** shows the traffic expected at a later time. While the recce is open on screen it refreshes every
+3 minutes, 10 times at most, and not when the app is hidden. **Navigate** opens Google Maps with up to 3 points
+along the chosen route; **Waze** is there too. **Emergency Services** shows live drive times to the nearest 2
+A&E, police and fire stations.
+
+Without Google (not set up, refused, daily limit reached, no signal) both screens use the free routes as before,
+labelled **typical time, no live traffic**. SOS, duress and live location never use Google.
+
+**What is kept.** Nothing from Google is saved, printed or put in the offline cache (their terms don't allow it).
+A saved recce has the places, date, *Leave at*, photos, and for each route the name you typed, your notes and its
+number; the routes are worked out again when it is opened. Google can list routes in a different order another
+day, so **name a route by its main road**: the app looks for that name in today's routes. If it can't be sure, it
+asks you to check the notes, and it never drops them. Printing a live recce gives your own data only.
+
+**Setting it up** (until then the free routes are used):
+1. Google Cloud: turn on billing, *Routes API* and *Maps JavaScript API*. Make **two keys**: one limited to the
+   Routes API, one limited to the Maps JavaScript API **and** to the website `https://007greyman.github.io/*`.
+   Set daily quotas on both APIs and a budget alert.
+2. Supabase SQL Editor: run `supabase/vwg_routes.sql` (call counters: staff id and numbers only).
+3. Supabase secrets: `GOOGLE_ROUTES_KEY` = the Routes API key. Never put that one in the app or the repo.
+4. `supabase functions deploy vwg-routes`.
+5. Put the Maps JavaScript key in `config.js` as `googleMapsKey`. Leave it empty to switch Google off again.
+
+**Cost control.** Live route: 1 *Compute Routes Pro* per plan, opening or refresh, and 1 *Dynamic Maps* per app
+visit. Finder: 1 *Compute Route Matrix Pro* per place (up to 6 per search). `vwg-routes` allows each person 8
+calls a minute and 60 a day, and everyone together 150 route calls and 150 places a day (secrets
+`VWG_ROUTES_DAILY`, `VWG_ROUTES_ELEMENTS_DAILY`), which keeps a month inside Google's 5,000 free events for each.
+
 ## Demo logins
 
 These work in demo mode only. The password for all demo accounts is `Password1`.
@@ -231,6 +263,9 @@ python3 -m http.server 8080
 Tests: `node --test supabase/functions/vwg-push/message_alert.test.mjs supabase/functions/vwg-push/sos_alert.test.mjs`
 (push rules), and `python tests/test_b32.py http://localhost:8080/ <screenshot folder>` (Playwright for Python;
 SOS / duress, finder and recce in demo mode and against a mocked database, with OpenStreetMap services mocked).
+Build 33: `node --test supabase/functions/vwg-routes/routes_core.test.mjs` and `python tests/test_b33.py
+http://localhost:8080/ <screenshot folder>` (made-up Google answers, no key). `tests/routes_proxy.mjs` tries real
+Google answers on this computer only.
 
 ## Phone alerts (managers)
 
