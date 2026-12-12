@@ -1,17 +1,17 @@
 -- Copyright (c) 2026 Jack van Wyngaardt. All rights reserved.
 -- Proprietary and confidential. Licensed to Van Wyngaardt Global Ltd. See LICENSE.txt.
--- VWG Staff: SOS / duress alarms + route recces (build 32, Jack 11 Dec 2026).
+-- VWG Staff: SOS alarms + route recces (build 32, Jack 11 Dec 2026).
 -- Run once, after schema.sql, need_to_know.sql, live_location*.sql, push.sql and message_alerts.sql,
 -- in Dashboard > SQL Editor, BEFORE vwg-push with topic 'sos' is deployed and BEFORE the build 32 app
 -- goes live. Safe to run again. Nothing existing is dropped except the two push policies it recreates.
 --
 -- 1. sosAlerts (public.records, collection 'sosAlerts', owner = data->>'staffId' = the sender):
---      data = { id, staffId, type: 'sos'|'duress', status: 'open'|'acknowledged'|'resolved', createdAt,
+--      data = { id, staffId, status: 'open'|'acknowledged'|'resolved', createdAt,
 --               siteId, shiftId, entryId, geo{t,lat,lng,acc}, liveShareId, thread,
 --               acks: [{by, at}], resolvedAt, resolvedBy, resolution, log: [{t, by, ev, note}] }
---    * insert: staff for themselves only, type sos|duress, on no site or on one of their own sites;
+--    * insert: staff for themselves only, on no site or on one of their own sites;
 --    * read:   managers all (existing rules); the sender their own (existing "else owner" rule);
---              staff on the same job (my_site_ids()) an SOS, NEVER a duress;
+--              staff on the same job (my_site_ids());
 --    * update: managers (existing); the sender (resolve, link the live share); staff on the same job may
 --              only add their own acknowledgement to an SOS (the trigger below rebuilds the row, so nothing
 --              else can be changed that way);
@@ -21,7 +21,7 @@
 -- 3. Phone alerts: every staff member may subscribe their own devices to topic 'sos'; existing devices get it.
 -- 4. private.sos_sent: when each alert was last alarmed (repeats every >= 55 s while open; abuse guard).
 --
--- Privacy: an SOS (and a duress alert, where the phone already allows location) automatically shares the
+-- Privacy: an SOS automatically shares the
 -- sender's live location for 60 minutes (liveShares, existing rules; the route trail is emptied when it ends).
 -- Update the staff privacy notice before go-live.
 
@@ -38,7 +38,7 @@ language sql stable security definer set search_path = public as $$
   select exists (
     select 1 from public.records r
     where r.collection = 'sosAlerts' and r.id = alert_id
-      and r.data->>'type' = 'sos' and r.data->>'siteId' = any(public.my_site_ids()))
+      and r.data->>'siteId' = any(public.my_site_ids()))
 $$;
 revoke execute on function public.sos_on_my_site(text) from public, anon;
 grant execute on function public.sos_on_my_site(text) to authenticated;
@@ -48,7 +48,6 @@ create policy records_sos_insert on public.records for insert to authenticated w
   and public.my_staff_id() is not null
   and (
     (owner = public.my_staff_id()
-     and data->>'type' in ('sos', 'duress')
      and (data->>'siteId' is null or data->>'siteId' = any(public.my_site_ids())))
     or public.sos_on_my_site(id)
   )
@@ -57,7 +56,6 @@ create policy records_sos_insert on public.records for insert to authenticated w
 create policy records_sos_select on public.records for select to authenticated using (
   collection = 'sosAlerts'
   and public.my_staff_id() is not null
-  and data->>'type' = 'sos'
   and data->>'siteId' = any(public.my_site_ids())
 );
 
@@ -65,12 +63,12 @@ create policy records_sos_update on public.records for update to authenticated
   using (
     collection = 'sosAlerts' and public.my_staff_id() is not null
     and (owner = public.my_staff_id()
-         or (data->>'type' = 'sos' and data->>'siteId' = any(public.my_site_ids())))
+         or data->>'siteId' = any(public.my_site_ids()))
   )
   with check (
     collection = 'sosAlerts' and public.my_staff_id() is not null
     and (owner = public.my_staff_id()
-         or (data->>'type' = 'sos' and data->>'siteId' = any(public.my_site_ids())))
+         or data->>'siteId' = any(public.my_site_ids()))
   );
 
 -- What non-managers may change (managers and dashboard edits are not limited).
@@ -102,13 +100,9 @@ begin
         return new;
       end if;
       new.data := new.data || jsonb_build_object(
-        'staffId', old.data->'staffId', 'type', old.data->'type', 'createdAt', old.data->'createdAt',
+        'staffId', old.data->'staffId', 'createdAt', old.data->'createdAt',
         'siteId', old.data->'siteId', 'acks', coalesce(old.data->'acks', '[]'::jsonb),
         'status', case when new.data->>'status' = 'resolved' then 'resolved' else old.data->>'status' end);
-      if old.data->>'type' = 'duress' and new.data->>'status' = 'resolved' then
-        new.data := (new.data || jsonb_build_object('status', old.data->>'status'))
-                    - 'resolvedAt' - 'resolvedBy' - 'resolution';   -- only managers close a duress alert
-      end if;
       return new;
     end if;
     -- Someone on the same job: only their own acknowledgement is added, nothing else changes.

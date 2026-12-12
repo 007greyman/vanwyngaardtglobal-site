@@ -14,10 +14,9 @@
 //     once (private.push_sent, see message_alerts.sql); the alert shows sender + conversation only.
 //  4. "sos" (build 32): the SENDER's app calls {topic: "sos", alertId} once the alert record is saved, and
 //     again every 60 s while nobody has acknowledged it. The alert is looked up here (caller must be its
-//     sender); recipients are resolved here (sos_alert.js: managers + the same job's team for SOS, managers
-//     only for duress). First alarm always goes (abuse guard on new alerts only); repeats at most every 55 s,
+//     sender); recipients are resolved here (sos_alert.js: managers + the same job's team). First alarm always goes (abuse guard on new alerts only); repeats at most every 55 s,
 //     only while status is 'open', for an hour (private.sos_sent, see sos_recce.sql). Lock screen shows
-//     "SOS – <name>" / "DURESS (silent) – <name>" only; the location is only ever shown in the app.
+//     "SOS – <name>" only; the location is only ever shown in the app.
 // Each alert is encrypted for the receiving device (RFC 8291) by web-push, so the push service
 // (Apple/Google/Mozilla) only carries ciphertext. Dead subscriptions (404/410) are removed.
 // Keys come from schema `private` over the direct DB connection; nothing secret is in this file.
@@ -211,7 +210,7 @@ async function messageAlert(req: Request, messageId: string) {
   return json({ ...r, recipients: recipients.length });
 }
 
-// ---------- SOS / duress alarm (topic "sos", build 32) ----------
+// ---------- SOS alarm (topic "sos", build 32) ----------
 type SiteShift = { staffId: string; within24: boolean };
 async function siteTeam(siteId: string): Promise<SiteShift[]> {
   // Same window as my_site_ids(): shifts from yesterday onwards; job-only people from 24 h before the shift.
@@ -226,7 +225,7 @@ async function sosAlert(req: Request, alertId: string) {
   if (!me) return json({ error: "forbidden" }, 403);
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(alertId)) return json({ error: "bad alertId" }, 400);
   const [row] = await sql`select data from public.records where collection = 'sosAlerts' and id = ${alertId}`;
-  const alert = row?.data as { id: string; staffId?: string; type?: string; status?: string; createdAt?: string; siteId?: string | null } | undefined;
+  const alert = row?.data as { id: string; staffId?: string; status?: string; createdAt?: string; siteId?: string | null } | undefined;
   const [sent] = await sql`select n, last_at from private.sos_sent where alert_id = ${alertId}`;
   const [{ n: fresh }] = await sql`select count(*)::int as n from private.sos_sent
     where staff_id = ${me} and first_at > now() - interval '10 minutes'`;
@@ -247,10 +246,9 @@ async function sosAlert(req: Request, alertId: string) {
       data->'onboarding'->>'status' as onboarding,
       coalesce((data->>'jobOnly')::boolean, false) as "jobOnly"
     from public.records where collection = 'staff'`;
-  const type = alert!.type === "duress" ? "duress" : "sos";
   const siteId = alert!.siteId || null;
-  const siteShifts = type === "sos" && siteId ? await siteTeam(siteId) : [];
-  const recipients = resolveSosRecipients({ type, siteId, senderId: me, staff: staff as never, siteShifts });
+  const siteShifts = siteId ? await siteTeam(siteId) : [];
+  const recipients = resolveSosRecipients({ siteId, senderId: me, staff: staff as never, siteShifts });
   if (!recipients.length) return json({ sent: 0, removed: 0, failed: 0, devices: 0, recipients: 0 });
   const subs = await sql`select endpoint, p256dh, auth from public.push_subscriptions
     where 'sos' = any(topics) and staff_id in ${sql(recipients)}`;

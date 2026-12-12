@@ -77,21 +77,20 @@ SB_MOCK = """
     from: q, channel() { const c = { on() { return c; }, subscribe() { return c; } }; return c; }, removeChannel() {},
     functions: { invoke: async (name, o) => { S.invokes.push({ name, body: o && o.body }); return name === 'vwg-routes' ? real(o.body) : { data: { sent: 1 }, error: null }; } } }); })();
 """
-def node(i, lat, lng, **tags): return {'type': 'node', 'id': i, 'lat': lat, 'lon': lng, 'tags': tags}
-PLACES = [node(1, 51.5090, -0.1100, amenity='hospital', emergency='yes', name='Mock A&E One', phone='+44 20 7000 0001'), node(2, 51.5070, -0.0950, amenity='police', name='Mock Police One'),
-          node(3, 51.5085, -0.1220, amenity='police', name='Mock Police Two'), node(4, 51.5200, -0.1050, amenity='fire_station', name='Mock Fire North'), node(5, 51.5075, -0.1250, amenity='fire_station', name='Mock Fire One'),
-          node(6, 51.5100, -0.1200, amenity='hospital', emergency='yes', name='Mock A&E Two'), node(7, 51.5110, -0.1300, amenity='police', name='Mock Police Three')]
-WHERE = {'trafalgar square, london': (51.50806, -0.12806, 'Trafalgar Square, London'), 'tower of london': (51.50806, -0.07606, 'Tower of London'), 'big ben, london': (51.50070, -0.12460, 'Big Ben, London')}
+WHERE = {'trafalgar square, london': (51.50806, -0.12806, 'Trafalgar Square, London'), 'tower of london': (51.50806, -0.07606, 'Tower of London'), 'big ben, london': (51.50070, -0.12460, 'Big Ben, London'),
+         'colosseum, rome': (41.89020, 12.49220, 'Colosseum, Rome'), 'trevi fountain, rome': (41.90090, 12.48330, 'Trevi Fountain, Rome')}
 
 class Net:
-    def __init__(self): self.overpass = []; self.osrm = []; self.tiles = 0; self.mapsjs = []; self.maps_fail = False; self.google = []; self.over = None
+    def __init__(self): self.overpass = []; self.osrm = []; self.no_table = False; self.list_down = False; self.tiles = 0; self.mapsjs = []; self.maps_fail = False; self.google = []
     def handle(self, r):
         u = r.request.url; ok = lambda d: r.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(d))
         if 'maps.googleapis.com/maps/api/js' in u:
             self.mapsjs.append(u)
             return r.abort() if self.maps_fail else r.fulfill(status=200, content_type='application/javascript', body=MAPS_MOCK)
         if 'google' in urllib.parse.urlparse(u).netloc: self.google.append(u); return r.abort()
-        if 'overpass' in u: self.overpass.append(urllib.parse.parse_qs(r.request.post_data or '').get('data', [''])[0]); return ok(self.over or {'elements': PLACES})
+        if 'overpass' in u: self.overpass.append(u); return r.abort()
+        if 'uk-services.json' in u and self.list_down: return r.fulfill(status=504, body='Gateway Timeout')
+        if '/table/' in u and self.no_table: return r.abort()
         if '/table/' in u:
             self.osrm.append(u); n = u.split('/driving/')[1].split('?')[0].count(';'); return ok({'code': 'Ok', 'durations': [[0] + [240 + 60 * i for i in range(n)]], 'distances': [[0] + [1500 + 400 * i for i in range(n)]]})
         if 'router.project-osrm.org' in u:
@@ -173,9 +172,8 @@ with sync_playwright() as p:
     check('map: main gold on dark edge, alternates blue and grey', ['#C4A36A', 6] in lines and ['#0d0d0d', 9] in lines and ['#1E88E5', 5] in lines and ['#8a8a8a', 5] in lines and len(lines) == 4, lines)
     check('OSRM not asked when Google answers', not [u for u in net.osrm if '/route/' in u])
     svc = pg.inner_text('[data-gl-svc="0"]')
-    check('emergency services near the main route, in miles; far one left out', 'Mock A&E One' in svc and 'Mock Police One' in svc and 'Mock Fire North' not in svc and re.search(r'at \d\.\d mi', svc), svc)
-    q = net.overpass[-1]
-    check('services looked up from the two chosen places only (no Google line sent on)', '51.50806,-0.12806,51.50806,-0.07606' in q and q.count('around:') == 1 and len(q) < 260, q)
+    check('emergency services near the main route: from the list in the app, in miles, with its date', 'Charing Cross Police Station' in svc and 'Dowgate Fire Station' in svc and 'Shoreditch' not in svc and re.search(r'at \d\.\d mi', svc) and 'List dated' in svc and 'km' not in svc, svc)
+    check('services: nothing sent to a listing service', not net.overpass, net.overpass)
     check('services marked on the map + start / end', pg.evaluate("[...window.__maps.pins].filter((x) => x.div.className.includes('gl-svc')).length") >= 4 and pg.evaluate("[...window.__maps.pins].filter((x) => x.div.querySelector('.rc-pin')).length") == 2)
     check('Google Maps credited, with Terms and Privacy links', pg.inner_text('.em-credit .gl-gm') == 'Google Maps' and pg.get_attribute('.em-credit .gl-gm', 'translate') == 'no' and pg.query_selector('.em-credit a[href="https://policies.google.com/privacy"]') and pg.query_selector('.em-credit a[href="https://maps.google.com/help/terms_maps/"]'))
     # Navigate
@@ -269,18 +267,26 @@ with sync_playwright() as p:
     check("finder: the phone's own position goes out rounded (about 10 m), without accuracy or name", d[0]['origin'] == {'lat': 51.5081, 'lng': -0.1281}, d[0]['origin'])
     items = [x.inner_text() for x in pg.query_selector_all('.em-item')]
     check('finder: live drive time + typical + delay + miles', re.search(r'\d+ min drive\s+Live\s+1\.\d mi · typical \d+ min · 2 min delay', items[0]), items[0])
-    third = [x for x in items if 'Mock Police' in x][2]; check('finder: places without a live time say typical, no live traffic', 'typical time, no live traffic' in third and 'Live' not in third, third)
+    third = pg.evaluate("document.querySelector('.em-h.em-police ~ .em-item ~ .em-item ~ .em-item').innerText"); check('finder: places without a live time say typical, no live traffic', 'typical time, no live traffic' in third and 'Live' not in third, third)
     check('finder: no map on the screen, Google Maps credited, 999 / 112 on top', not pg.query_selector('.rc-map, .live-map, .leaflet-container') and pg.inner_text('#em-live .gl-gm') == 'Google Maps' and pg.query_selector('.em-999'))
     pg.screenshot(path=SHOTS + '/mock_finder.png'); tr = google_traces(everything_stored(pg).replace('Marlowby', '')); check('finder: no Google times kept on the phone', not tr, tr)
     run(pg, 60000, 10); check('finder: never refreshes by itself; old times not called live', len(calls(pg, 'drive')) == 1 and 'Not live now' in pg.inner_text('#em-live') and not any(x.inner_text() == 'Live' for x in pg.query_selector_all('.gl-chip')), pg.inner_text('#em-live'))
     pg.evaluate("window.__g.fail = 'quota'"); pg.click('[data-action=em-live]'); run(pg, 500, 2)
     check('finder quota: typical times, labelled, nothing called live', 'Typical times, no live traffic' in pg.inner_text('#em-live') and 'used up' in pg.inner_text('#em-live') and not pg.query_selector('.em-item .gl-chip') and all(TYP in x for x in [y.inner_text() for y in pg.query_selector_all('.em-item')] for TYP in ['typical time, no live traffic']))
 
-    # A refusal sent as a normal answer (seen from overpass-api.de) must never look like "none found"
-    for what, body in (('refused', {'error': 'Your queries are banned'}), ('cut short', {'elements': [], 'remark': 'runtime error: Query timed out'})):
-        net.over = body; pg.evaluate("localStorage.removeItem('vwg-osm-cache')"); pg.click('[data-action=em-here]'); until(pg, '.em-err')
-        check(f'finder: lookup {what}: says it could not search, call 999 / 112, and nothing is kept', 'Could not search' in pg.inner_text('.em-err') and '999 or 112' in pg.inner_text('.em-err') and 'None found' not in pg.inner_text('#app') and 'svc:' not in (pg.evaluate("localStorage.getItem('vwg-osm-cache')") or ''), pg.inner_text('#app')[:400])
-    pg.evaluate("window.__g.fail = ''"); plan(pg, 'Big Ben, London', 'Trafalgar Square, London'); check('recce: lookup refused: says so, no "none found"', 'Could not load emergency services' in pg.inner_text('.rc') and 'No A&E' not in pg.inner_text('.rc')); net.over = None
+    # Typical times missing (that server is down) while Google works, then both missing
+    pg.evaluate("window.__g.fail = ''"); net.no_table = True; pg.click('[data-action=em-here]'); until(pg, '.em-item .gl-chip')
+    check('finder: live times still come when the typical ones do not', 'Live drive times' in pg.inner_text('#em-live') and 'No drive times' not in pg.inner_text('#app') and len(pg.query_selector_all('.em-item .gl-chip')) == 6)
+    pg.evaluate("window.__g.fail = 'google'"); pg.click('[data-action=em-here]'); until(pg, '#em-live .small'); t = pg.inner_text('#app')
+    check('finder: no drive times at all: the list is still shown, and says so', 'No live drive times' in t and 'No drive times (no connection)' in t and 'straight line' in pg.inner_text('.em-item') and not pg.query_selector('.em-item .gl-chip') and len(pg.query_selector_all('.em-item')) == 15, t[:600])
+    pg.evaluate("window.__g.fail = ''"); net.no_table = False
+    # Outside the UK
+    n = len(calls(pg)); pg.fill('#em-q', 'Colosseum, Rome'); pg.click('#em-form button'); until(pg, '.em-google'); t = pg.inner_text('#app')
+    check('finder outside the UK: 112 first, Google Maps buttons, no list, no live bar, Google not asked', 'is outside the UK' in t and 'Call 112' in t and 'Call 999' not in t and len(pg.query_selector_all('.em-google a')) == 2 and not pg.query_selector('.em-item, #em-live') and len(calls(pg)) == n, t[:500])
+    pg.evaluate("window.__g.data.forEach((r) => { r.keep = r.line; r.line = %s; })" % json.dumps(enc([(41.89020, 12.49220), (41.89600, 12.48800), (41.90090, 12.48330)])))
+    plan(pg, 'Colosseum, Rome', 'Trevi Fountain, Rome'); t = pg.inner_text('.rc-route.main')
+    check('live recce outside the UK: says the list does not cover it, 112, never "none"', 'outside the UK' in t and '112' in t and len(pg.query_selector_all('.rc-route.main .em-google a')) == 2 and 'No 24-hour' not in t and pg.inner_text('[data-gl-sn="0"]') == '–', t[-700:])
+    pg.evaluate("window.__g.data.forEach((r) => { r.line = r.keep; delete r.keep; })")
 
     # ================= 3. Falling back =================
     for why, words in (('quota', 'allowance is used up'), ('google', 'Google did not answer'), ('config', 'not switched on'), ('busy', 'many live requests')):
@@ -302,6 +308,13 @@ with sync_playwright() as p:
     a = stored(pg)['sosAlerts'][-1]; check('SOS works with Google refused', a['status'] == 'open' and a['geo']['lat'] == 51.50806)
     check('SOS asks Google nothing', len(pg.evaluate("window.__g.calls")) == g0 and 'google' not in json.dumps(a).lower()); ctx.close()
 
+    # ----- the list in the app can't be loaded -----
+    net.list_down = True; ctx, pg = context(FAKE_KEY); login(pg, 'daniel@vanwyngaardtglobal.com'); nav(pg, 'sos'); pg.click('[data-action=em-here]'); until(pg, '.em-err'); t = pg.inner_text('#app')
+    check('finder: list not loaded: says so, 999 / 112, Google Maps buttons, no live request', 'list did not load' in t and '999 or 112' in t and len(pg.query_selector_all('.em-google a')) == 2 and not pg.query_selector('.em-item, #em-live') and not calls(pg), t[:400])
+    plan(pg); t = pg.inner_text('.rc'); check('live recce: list not loaded: routes shown, services marked not checked, never "none"', pg.query_selector('#rc-gmap') and 'were not checked' in pg.inner_text('[data-gl-svc="0"]') and 'No 24-hour' not in t and pg.inner_text('[data-gl-sn="0"]') == '–', t[-900:])
+    net.list_down = False; pg.click('[data-action=rc-plan]'); until(pg, '.rc-route'); check('live recce: Plan again loads the list', 'Dowgate Fire Station' in pg.inner_text('[data-gl-svc="0"]') and 'were not checked' not in pg.inner_text('.rc'))
+    nav(pg, 'profile'); pg.click('[data-nav=privacy]'); run(pg, 200); t = pg.inner_text('.privacy-notice'); check('Privacy page names Google when it is switched on', 'Live traffic (Google)' in t and 'not your name' in t, t[-900:]); ctx.close()
+
     # ----- Maps library can't load -----
     net.maps_fail = True; ctx, pg = context(FAKE_KEY); login(pg, 'daniel@vanwyngaardtglobal.com'); plan(pg)
     check('Google map blocked: no routes asked for, typical view', not calls(pg) and pg.query_selector('#rc-map') and 'map could not load' in pg.inner_text('#gl-typical')); net.maps_fail = False
@@ -316,7 +329,8 @@ with sync_playwright() as p:
     check('no key in config: Google never loaded, typical view labelled, no Google buttons', len(net.mapsjs) == js and pg.query_selector('#rc-map') and 'Typical time, no live traffic' in pg.inner_text('#gl-typical') and not pg.query_selector('#gl-typical button, [data-rc=dep], .gl-gm'))
     pg.click('[data-action=rc-save]'); run(pg, 300); rec = stored(pg)['recces'][0]; check('typical recce still saves its (free) routes for offline use', rec['routes'][0]['line'] and rec['routes'][0]['distance'] == 4900 and 'live' not in rec)
     pg.click('[data-action=rc-print]'); run(pg, 500, 3); check('typical print keeps the map and says typical', pg.query_selector('.print-doc #rc-map') and 'typical time, no live traffic' in pg.inner_text('.print-doc'))
-    nav(pg, 'sos'); pg.click('[data-action=em-here]'); until(pg, '.em-item'); check('finder without Google: typical times labelled, no live bar', not pg.query_selector('#em-live') and 'typical time, no live traffic' in pg.inner_text('.em-item')); ctx.close()
+    nav(pg, 'sos'); pg.click('[data-action=em-here]'); until(pg, '.em-item'); check('finder without Google: typical times labelled, no live bar', not pg.query_selector('#em-live') and 'typical time, no live traffic' in pg.inner_text('.em-item'))
+    nav(pg, 'profile'); pg.click('[data-nav=privacy]'); run(pg, 200); check('Privacy page: no word about live traffic while Google is off', 'Live traffic' not in pg.inner_text('.privacy-notice') and 'OpenStreetMap' in pg.inner_text('.privacy-notice')); ctx.close()
 
     # ================= 5. Shared database: goes through the vwg-routes function =================
     ctx, pg = context('', routes=False); login(pg, 'daniel@vanwyngaardtglobal.com'); seed = stored(pg); ctx.close()

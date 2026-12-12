@@ -3,7 +3,7 @@
 // Offline cache for the app shell. Only the app's own files and the Supabase
 // library are cached; database requests always go to the network.
 const CACHE = 'vwg-staff-v33';
-const ASSETS = ['./', './index.html', './hq.html', './styles.css', './config.js', './app.js', './logo.png', './icon-192.png', './apple-touch-icon.png', './favicon.png', './manifest.webmanifest', './hq.webmanifest', './forms/VWG-CON-02-Contractor-NDA.pdf', './vendor/leaflet/leaflet.js', './vendor/leaflet/leaflet.css'];
+const ASSETS = ['./', './index.html', './hq.html', './styles.css', './config.js', './app.js', './logo.png', './icon-192.png', './apple-touch-icon.png', './favicon.png', './manifest.webmanifest', './hq.webmanifest', './forms/VWG-CON-02-Contractor-NDA.pdf', './vendor/leaflet/leaflet.js', './vendor/leaflet/leaflet.css', './uk-services.json'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
@@ -44,7 +44,7 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data && e.data.text() }; }
-  // SOS / duress (build 32): stays on screen until tapped, long vibration, re-alerts each time (renotify).
+  // SOS (build 32): stays on screen until tapped, long vibration, re-alerts each time (renotify).
   const sos = d.kind === 'sos';
   const important = sos || /intel|onboarding/i.test(d.title || '') || d.tag === 'brief';
   e.waitUntil(Promise.all([
@@ -57,7 +57,7 @@ self.addEventListener('push', (e) => {
     self.navigator && self.navigator.setAppBadge ? self.navigator.setAppBadge().catch(() => {}) : Promise.resolve(),
     // if the app is open, it plays its alert tone (not for a message in the conversation already on screen)
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) =>
-      list.forEach((c) => c.postMessage({ type: 'push', title: d.title, tag: d.tag, kind: d.kind, thread: d.thread, sos: d.sos }))),
+      list.forEach((c) => c.postMessage({ type: 'push', title: d.title, tag: d.tag, kind: d.kind, thread: d.thread }))),
   ]));
 });
 
