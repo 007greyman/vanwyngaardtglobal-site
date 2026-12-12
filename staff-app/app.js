@@ -2863,13 +2863,38 @@
       ${row('Email', 'email', u.email, `type="email" required autocapitalize="off"${CLOUD ? ' readonly title="Ask a manager to change your sign-in email"' : ''}`)}
       ${row('Mobile', 'phone', u.phone, 'type="tel" autocomplete="tel"')}
       ${row('Pin', 'pin', u.pin || '', 'inputmode="numeric" pattern="\\d{4}" maxlength="4"')}
-      ${link('mydocs', 'My Documents')}${link('compliance', 'My Compliance')}${link('companycompliance', 'Company Compliance')}
+      ${link('mydocs', 'My Documents')}${link('compliance', 'My Compliance')}${link('companycompliance', 'Company Compliance')}${link('privacy', 'Privacy')}
       ${CLOUD ? `<button type="button" class="pf-row" data-action="push-setup"><b>Phone alerts</b><span class="chev">${ic(I.right, 22, 1.6)}</span></button>` : ''}
       <div class="error" id="profile-error" style="padding:6px 12px 0"></div>
       <button class="btn btn-gold btn-block pf-save" type="submit">Save Changes</button>
       <button type="button" class="btn btn-block pf-logout" data-action="logout">Logout</button>
       <div style="border-top:1px solid #d4d7dc;margin:12px 10px 0;padding-top:14px;text-align:center"><button type="button" class="small muted" style="text-decoration:underline" data-action="change-pw">Change password</button></div>
     </form></div>`;
+  }
+
+  // Staff privacy notice (Profile › Privacy), from the notice approved on 12 Dec 2026. Check with Jack before changing it.
+  function viewPrivacy() {
+    return topbar('Privacy', { left: 'back' }) + `<div class="page white"><div class="pad privacy-notice">
+      <h2>Location, SOS and route recces</h2>
+      <p class="small muted">Staff privacy notice · December 2026</p>
+      <h3>Who we are</h3>
+      <p>Van Wyngaardt Global Ltd (controller), 309A High Road, Loughton IG10 1AH. Contact: <a class="link" href="mailto:info@vanwyngaardtglobal.com">info@vanwyngaardtglobal.com</a>.</p>
+      <h3>What we collect and when</h3>
+      <ul>
+        <li><b>Live location sharing:</b> only while you choose to share (or until the share ends, you stop it, or you clock out). Your position, accuracy and a route line are shown to the people in that chat (your team on the job, or a manager).</li>
+        <li><b>SOS:</b> when you send an SOS, the app records the time, your position and your job/site, and automatically shares your live location for 60 minutes with managers and the team on that job, so they can reach you.</li>
+        <li><b>Route recces:</b> routes, notes and photos you add (photos are stamped with time and GPS position). Seen by the team on that job and HQ.</li>
+      </ul>
+      <h3>Why (lawful basis)</h3>
+      <p>To keep you and our clients safe and to run the assignment: legitimate interests (UK GDPR Art 6(1)(f)) and, in an emergency, protecting someone's vital interests (Art 6(1)(d)). We use your location only for these reasons, and never for performance monitoring.</p>
+      <h3>Who sees it</h3>
+      <p>VWG managers, the team on the same job, and our service providers (Supabase, data stored in London; map data from OpenStreetMap services, which receive map/route requests but not your name). We never sell your data.</p>
+      <h3>How long we keep it</h3>
+      <p>Live-share positions and route history are kept up to 90 days, then deleted, unless needed for an incident record. If a journey is written up as a route log for the assignment, that log is kept with the client file. Incident records, including any SOS, are kept for the assignment for 6 years, for insurance and legal claims. Recces are kept for the life of the client relationship plus 12 months.</p>
+      <h3>Your rights</h3>
+      <p>Access, correction, deletion (where we don't need it for an incident or legal claim), objection and complaint to the ICO (<a class="link" href="https://ico.org.uk" target="_blank" rel="noopener">ico.org.uk</a>). Contact <a class="link" href="mailto:info@vanwyngaardtglobal.com">info@vanwyngaardtglobal.com</a>.</p>
+      <p class="small muted">© Van Wyngaardt Global Ltd</p>
+    </div></div>`;
   }
 
   // My Documents: files the staff member keeps on record (ID, licence card, certificates).
@@ -3935,7 +3960,7 @@
     ticker = setInterval(tick, 1000);
   }
 
-  const VIEWS = { sos: viewSos, 'hq-sos': viewHqSos, emergency: viewEmergency, recces: viewRecces, recce: viewRecce, 'recce-print': viewReccePrint, hq: viewHq, 'hq-roster': viewHqRoster, 'hq-staff': viewHqStaff, 'hq-sites': viewHqSites, 'hq-requests': viewHqRequests, 'hq-reports': viewHqReports, home: viewHome, shifts: viewShifts, offered: viewOffered, shift: viewShift, occurrence: viewOccurrence, leave: viewLeave, forms: viewForms, docs: viewDocs, doc: viewDoc, messages: viewMessages, thread: viewThread, register: viewRegister, welfare: viewWelfare, support: viewSupport, profile: viewProfile, briefs: viewBriefs, runsheet: viewRunsheet, pdf: viewPdf, training: viewTraining, module: viewModule, mydocs: viewMyDocs, compliance: viewCompliance, companycompliance: viewCompanyCompliance, timesheet: viewTimesheet, admin: viewAdmin };
+  const VIEWS = { sos: viewSos, 'hq-sos': viewHqSos, emergency: viewEmergency, recces: viewRecces, recce: viewRecce, 'recce-print': viewReccePrint, hq: viewHq, 'hq-roster': viewHqRoster, 'hq-staff': viewHqStaff, 'hq-sites': viewHqSites, 'hq-requests': viewHqRequests, 'hq-reports': viewHqReports, home: viewHome, shifts: viewShifts, offered: viewOffered, shift: viewShift, occurrence: viewOccurrence, leave: viewLeave, forms: viewForms, docs: viewDocs, doc: viewDoc, messages: viewMessages, thread: viewThread, register: viewRegister, welfare: viewWelfare, support: viewSupport, profile: viewProfile, briefs: viewBriefs, runsheet: viewRunsheet, pdf: viewPdf, training: viewTraining, module: viewModule, mydocs: viewMyDocs, compliance: viewCompliance, companycompliance: viewCompanyCompliance, privacy: viewPrivacy, timesheet: viewTimesheet, admin: viewAdmin };
   function render() {
     clearInterval(ticker);
     attCache = null;
@@ -4116,7 +4141,7 @@
     if (Date.now() < holdSwallowUntil && ev.target.closest('[data-hold]')) { holdSwallowUntil = 0; return; } // the click that ends a hold
     const nav = ev.target.closest('[data-nav]');
     // Detail pages get a Back button; top-level pages reset history and show the menu button.
-    if (nav) { closeSheet(); go(nav.dataset.nav, { id: nav.dataset.id }, ['shift', 'doc', 'module', 'thread', 'mydocs', 'compliance', 'companycompliance', 'pdf', 'recce'].includes(nav.dataset.nav)); return; }
+    if (nav) { closeSheet(); go(nav.dataset.nav, { id: nav.dataset.id }, ['shift', 'doc', 'module', 'thread', 'mydocs', 'compliance', 'companycompliance', 'privacy', 'pdf', 'recce'].includes(nav.dataset.nav)); return; }
     const ts = ev.target.closest('[data-ts]'); if (ts) { ui.tsRange = ts.dataset.ts; render(); return; }
     const at = ev.target.closest('[data-admin]'); if (at) { ui.adminTab = at.dataset.admin; render(); return; }
     const dt = ev.target.closest('[data-doctab]'); if (dt) { ui.docTab = dt.dataset.doctab; render(); return; }

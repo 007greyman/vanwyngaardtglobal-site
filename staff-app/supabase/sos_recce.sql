@@ -30,12 +30,28 @@ drop policy if exists records_sos_insert on public.records;
 drop policy if exists records_sos_select on public.records;
 drop policy if exists records_sos_update on public.records;
 
+-- The app saves with an upsert (insert ... on conflict do update), and Postgres checks the INSERT rule even
+-- when the row is already there. So a teammate's acknowledgement needs this: true only for an SOS that
+-- already exists on one of the caller's own sites (the update rule and the guard below then apply).
+create or replace function public.sos_on_my_site(alert_id text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.records r
+    where r.collection = 'sosAlerts' and r.id = alert_id
+      and r.data->>'type' = 'sos' and r.data->>'siteId' = any(public.my_site_ids()))
+$$;
+revoke execute on function public.sos_on_my_site(text) from public, anon;
+grant execute on function public.sos_on_my_site(text) to authenticated;
+
 create policy records_sos_insert on public.records for insert to authenticated with check (
   collection = 'sosAlerts'
   and public.my_staff_id() is not null
-  and owner = public.my_staff_id()
-  and data->>'type' in ('sos', 'duress')
-  and (data->>'siteId' is null or data->>'siteId' = any(public.my_site_ids()))
+  and (
+    (owner = public.my_staff_id()
+     and data->>'type' in ('sos', 'duress')
+     and (data->>'siteId' is null or data->>'siteId' = any(public.my_site_ids())))
+    or public.sos_on_my_site(id)
+  )
 );
 
 create policy records_sos_select on public.records for select to authenticated using (
@@ -69,6 +85,11 @@ begin
   end if;
   if new.collection = 'sosAlerts' then
     if tg_op = 'INSERT' then
+      -- An upsert of an alert that already exists: the UPDATE branch below decides what may change. (Resetting it
+      -- here would carry over to the update, and nobody could ever end their own SOS.)
+      if exists (select 1 from public.records r where r.collection = new.collection and r.id = new.id) then
+        return new;
+      end if;
       -- A new alert always starts open, unacknowledged and unresolved.
       new.data := (new.data || jsonb_build_object('status', 'open', 'acks', '[]'::jsonb))
                   - 'resolvedAt' - 'resolvedBy' - 'resolution';
@@ -161,3 +182,30 @@ create table if not exists private.sos_sent (
 );
 create index if not exists sos_sent_staff_idx on private.sos_sent (staff_id, first_at desc);
 revoke all on private.sos_sent from public, anon, authenticated;
+
+-- ---------- Undo (only if build 32 is withdrawn; go back to the build 31 app first) ----------
+-- Alerts and recces already saved are kept (managers can still read them).
+/*
+begin;
+drop trigger if exists records_sos_guard on public.records;
+drop policy if exists records_sos_insert on public.records;
+drop policy if exists records_sos_select on public.records;
+drop policy if exists records_sos_update on public.records;
+drop policy if exists records_recce_insert on public.records;
+drop policy if exists records_recce_select on public.records;
+drop policy if exists records_recce_update on public.records;
+drop policy if exists records_recce_delete on public.records;
+drop function if exists public.records_sos_guard();
+drop function if exists public.sos_on_my_site(text);
+update public.push_subscriptions set topics = array_remove(topics, 'sos') where 'sos' = any(topics);
+alter table public.push_subscriptions alter column topics set default '{brief,test,message}';
+drop policy if exists push_own_insert on public.push_subscriptions;
+drop policy if exists push_own_update on public.push_subscriptions;
+create policy push_own_insert on public.push_subscriptions for insert to authenticated
+  with check (staff_id = public.my_staff_id() and (public.is_admin() or topics <@ array['brief', 'test', 'message']));
+create policy push_own_update on public.push_subscriptions for update to authenticated
+  using (staff_id = public.my_staff_id())
+  with check (staff_id = public.my_staff_id() and (public.is_admin() or topics <@ array['brief', 'test', 'message']));
+drop table if exists private.sos_sent;
+commit;
+*/
