@@ -29,7 +29,7 @@
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 31;
+  const BUILD = 32;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -130,7 +130,7 @@
   // ---------- Data ----------
   const emptyDb = () => ({
     version: 2, staff: [], sites: [], shifts: [], entries: [], leave: [], incidents: [], occurrences: [],
-    documents: [], docReads: [], messages: [], register: [], welfare: [], trainingDone: [], resetRequests: [], training: [], support: [], staffDocs: [], onboarding: [], receipts: [], positions: [], liveShares: [],
+    documents: [], docReads: [], messages: [], register: [], welfare: [], trainingDone: [], resetRequests: [], training: [], support: [], staffDocs: [], onboarding: [], receipts: [], positions: [], liveShares: [], sosAlerts: [], recces: [],
     session: null, onboarded: false, sync: { synced: {}, deleted: {} },
   });
   let db = load();
@@ -328,10 +328,10 @@
   function avatar(s) { return `<div class="avatar" style="background:${s.color}">${s.photo ? `<img src="${s.photo}" alt="">` : initials(s.name)}</div>`; }
 
   const MENU = [
-    ['occurrence', 'Occurrence Log'], ['shifts', 'My Shifts'], ['offered', 'Offered Shifts'],
+    ['sos', 'SOS & Emergency'], ['occurrence', 'Occurrence Log'], ['shifts', 'My Shifts'], ['offered', 'Offered Shifts'],
     ['leave', 'Submit Leave'], ['forms', 'Incident / Forms'], ['docs', 'Document Library'], ['messages', 'Team Message'],
     ['register', 'Electronic Sign On Register'], ['welfare', 'Welfare Check'], ['support', 'VWG Support'],
-    ['profile', 'My Profile'], ['training', 'Training Module'], ['home', 'Dashboard'], ['timesheet', 'My Timesheet'],
+    ['profile', 'My Profile'], ['training', 'Training Module'], ['home', 'Dashboard'], ['timesheet', 'My Timesheet'], ['recces', 'Route Recce'],
   ];
   // Job-only people (a supplier's driver on one task) get operator and driver functions only.
   const JOB_ONLY_HIDDEN = ['offered', 'leave', 'timesheet'];
@@ -439,6 +439,7 @@
         <div class="tiles" style="padding:0 0 12px">
           ${tile('shifts', I.cal, 'My Shifts')}${tile('occurrence', I.log, 'Occurrence Log')}${tile('forms', I.shield, 'Incident / Forms')}
           ${tile('messages', I.chat, 'Team Message')}${tile('welfare', I.heart, 'Welfare Check')}${tile('register', I.user, 'Sign On Register')}
+          <button class="tile tile-sos" data-nav="sos"><span class="ti">SOS</span>SOS &amp; Emergency</button>${tile('recces', I.pin, 'Route Recce')}<button class="tile" data-action="em-here"><span class="ti">${ic(I.plus, 22)}</span>A&amp;E / Police</button>
         </div>
         <div class="small muted" style="margin:4px 4px 6px">UPCOMING</div>
         ${next.length ? next.map(shiftCard).join('') : `<div class="empty">${u.jobOnly ? 'Your task appears here 24 hours before it starts.' : 'No upcoming shifts'}</div>`}
@@ -750,7 +751,7 @@
     return topbar(threadName(id), { left: 'back' }) + `<div class="page"><div class="chat" id="chat">
       ${list.length ? list.map((m, i) => { const s = staffById(m.staffId); const mine = m.staffId === u.id; const day = chatDay(m.time); const sep = i === 0 || chatDay(list[i - 1].time) !== day ? `<div class="day-sep"><span>${day}</span></div>` : ''; return sep + `<div class="bubble ${mine ? 'me' : ''}${m.live ? ' live' : ''}" data-tick="${mine ? 1 : 0}">${mine || id.startsWith('dm:') ? '' : `<div class="who">${esc(s?.name || 'Former staff')}</div>`}${m.live ? liveCard(m) : esc(m.text)}<div class="when">${fmtTime(new Date(m.time))}${mine ? ' ' + tickFor(m) : ''}</div></div>`; }).join('') : '<div class="empty">No messages yet. Say hello!</div>'}
     </div></div>
-    <form class="composer" id="composer">${canShareLive(id) ? `<button type="button" class="composer-live" data-action="live-share" aria-label="Share live location" title="Share live location">${ic(I.pin, 20)}</button>` : ''}<input name="text" placeholder="Type a message" autocomplete="off" aria-label="Message"><button type="submit" aria-label="Send">${ic(I.send, 20)}</button></form>`;
+    <form class="composer" id="composer">${HQ ? '' : '<button type="button" class="composer-sos" data-hold="sos" aria-label="SOS: press and hold for 2 seconds">SOS</button>'}${canShareLive(id) ? `<button type="button" class="composer-live" data-action="live-share" aria-label="Share live location" title="Share live location">${ic(I.pin, 20)}</button>` : ''}<input name="text" placeholder="Type a message" autocomplete="off" aria-label="Message"><button type="submit" aria-label="Send">${ic(I.send, 20)}</button></form>`;
   }
 
   // ---------- Electronic sign on register ----------
@@ -1227,7 +1228,7 @@
     const s = db.liveShares.find((x) => x.id === id); if (!s || !s.last) return;
     const ov = document.createElement('div');
     ov.className = 'live-full'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'Live location map');
-    ov.innerHTML = `<div class="lf-top"><button class="lf-btn" data-action="live-full-close" aria-label="Close map">✕ Close</button><b class="lf-title">${esc(staffById(s.staffId)?.name || 'Live location')}</b><span class="lf-spacer"></span></div>
+    ov.innerHTML = `<div class="lf-top"><button class="lf-btn" data-action="live-full-close" aria-label="Close map">✕ Close</button><b class="lf-title">${esc(staffById(s.staffId)?.name || 'Live location')}</b>${HQ ? '<span class="lf-spacer"></span>' : '<span class="lf-spacer"><button class="lf-sos" data-hold="sos" aria-label="SOS: press and hold for 2 seconds">SOS</button></span>'}</div>
       <div class="lf-body"><div class="live-map lf-map" data-kind="full" data-share="${s.id}"></div><div class="lf-tools" id="lf-tools"></div></div>
       <div class="lf-info" id="lf-info"></div>`;
     document.body.appendChild(ov); document.body.classList.add('lf-open');
@@ -1262,6 +1263,693 @@
     if (s.thread.startsWith('site:')) return siteById(s.thread.slice(5))?.name || 'Site group';
     const other = s.thread.slice(3).split(':').filter((x) => x !== s.staffId).map((x) => staffById(x)?.name || 'Former staff');
     return 'Direct message with ' + (other.join(', ') || 'HQ');
+  }
+
+  // ---------- SOS (build 32) ----------
+  // SOS: press and HOLD the red SOS button for 2 s (a tap does nothing), then a 5-second CANCEL window, then it sends.
+  // Sending creates an alert record (sosAlerts/<id>), starts a 60-minute live location share (the liveShares
+  // machinery: 5 s updates + trail) in the job's site group (else a direct message with a manager), and asks vwg-push
+  // (topic 'sos') to alarm the managers and the staff on the same job. Recipients get a full-screen red alarm with a
+  // tone, the map, Acknowledge and Call. The sender sees "HQ has seen your SOS – <name> at <time>" once acknowledged.
+  // The rules on who sees what are in supabase/sos_recce.sql.
+  const SOS_HOLD_MS = 2000; const SOS_CANCEL_S = 5; const SOS_SHARE_MIN = 60;
+  const SOS_REALERT_MS = 60000; const SOS_REALERT_FOR_MS = 60 * 60000; const SOS_SHOW_MS = 12 * 3600000;
+  const sosOpen = (a) => !!a && a.status !== 'resolved';
+  const sosName = (a) => staffById(a.staffId)?.name || 'A staff member';
+  const sosAckedBy = (a, id) => (a.acks || []).some((k) => k.by === id);
+  const sosShare = (a) => (a && a.liveShareId ? db.liveShares.find((s) => s.id === a.liveShareId) : null);
+  const sosWhere = (a) => { const s = sosShare(a); return (s && s.last) || a.geo || null; };
+  const sosFirstAck = (a, admin = true) => (a.acks || []).find((k) => !admin || staffById(k.by)?.isAdmin);
+  // Sites of this person's shifts from yesterday onwards (the app's copy of my_site_ids() in the database).
+  function mySiteIds() { const y = ymd(addDays(new Date(), -1)); return [...new Set(db.shifts.filter((s) => s.staffId === db.session && s.date >= y && s.siteId).map((s) => s.siteId))]; }
+  // Who sees an alert (the database enforces the same): the sender, managers, and staff on the same job.
+  function sosVisible(a) {
+    const u = me(); if (!u || !a) return false;
+    return a.staffId === u.id || !!u.isAdmin || (!!a.siteId && mySiteIds().includes(a.siteId));
+  }
+  const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
+  const mySos = () => db.sosAlerts.filter((a) => a.staffId === db.session && sosOpen(a)).sort(byNewest)[0];
+  const sosForMe = () => db.sosAlerts.filter((a) => a.staffId !== db.session && sosOpen(a) && sosVisible(a)).sort(byNewest);
+  function sosContext() {
+    const e = openEntry(db.session); const today = ymd(new Date());
+    const shift = (e?.shiftId && db.shifts.find((x) => x.id === e.shiftId)) || db.shifts.filter((s) => s.staffId === db.session && s.date === today && s.status !== 'cancelled').sort(byStart)[0];
+    const siteId = e?.siteId || shift?.siteId || null;
+    return { siteId: siteId && (me()?.isAdmin || mySiteIds().includes(siteId)) ? siteId : null, shiftId: shift?.id || null, entryId: e?.id || null };
+  }
+  const sosManager = () => db.staff.filter((s) => s.active && s.isAdmin && s.id !== db.session).sort((a, b) => (a.empNo || '').localeCompare(b.empNo || ''))[0];
+  const sosThread = (siteId) => (siteId ? 'site:' + siteId : 'dm:' + [db.session, sosManager()?.id || db.session].sort().join(':'));
+  function geoFix(timeout) {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) { resolve(null); return; }
+      let done = false; const t = setTimeout(() => { if (!done) { done = true; resolve(null); } }, timeout);
+      navigator.geolocation.getCurrentPosition((p) => {
+        if (done) return; done = true; clearTimeout(t);
+        resolve({ t: new Date().toISOString(), lat: +p.coords.latitude.toFixed(5), lng: +p.coords.longitude.toFixed(5), acc: Math.round(p.coords.accuracy) });
+      }, () => { if (!done) { done = true; clearTimeout(t); resolve(null); } }, { enableHighAccuracy: true, timeout, maximumAge: 15000 });
+    });
+  }
+  function sosStartShare(a, first, thread) {
+    const now = new Date(); const until = new Date(now.getTime() + SOS_SHARE_MIN * 60000); const id = 'live-' + uid();
+    db.liveShares.push({ id, thread, staffId: db.session, device: deviceId(), startedAt: now.toISOString(), expiresAt: until.toISOString(), stoppedAt: null, sos: a.id,
+      last: first || null, trail: first ? [{ t: first.t, lat: first.lat, lng: first.lng }] : [] });
+    a.liveShareId = id; a.thread = thread;
+    // The SOS alarm (topic 'sos') covers the alert, so this card does not send a message alert as well.
+    db.messages.push({ id: uid(), thread, staffId: db.session, text: `🆘 SOS – live location until ${fmtTime(until)}`, live: id, sos: a.id, time: now.toISOString() });
+  }
+  async function sendSos(fixP) {
+    const u = me(); if (!u) return null;
+    const ctx = sosContext();
+    // A fix taken during the cancel window is used if it is ready; otherwise the live share supplies the position.
+    const first = await Promise.race([Promise.resolve(fixP || null), new Promise((r) => setTimeout(() => r(null), 300))]);
+    if (!me()) return null;
+    const now = new Date().toISOString();
+    const a = { id: 'sos-' + uid(), staffId: u.id, status: 'open', createdAt: now, siteId: ctx.siteId, shiftId: ctx.shiftId, entryId: ctx.entryId,
+      geo: first, liveShareId: null, thread: null, acks: [], log: [{ t: now, by: u.id, ev: 'SOS raised' }] };
+    db.sosAlerts.push(a);
+    sosStartShare(a, first, sosThread(ctx.siteId));
+    addOccurrence(`SOS raised by ${u.name}`, 'sos', ctx.siteId);
+    sosQueuePush(a.id); save(); syncLiveWatch();
+    ui.stack = []; ui.route = 'sos'; ui.params = {}; ui.drawer = false; closeSheet(); render(); window.scrollTo(0, 0); toast(CLOUD ? 'SOS sent' : 'SOS raised (demo: this device only)');
+    return a;
+  }
+  window.vwgSendSos = sendSos; // tests
+
+  // The 5-second cancel window after a 2-second hold.
+  let sosCd = null;
+  function sosCountdown() {
+    if (sosCd || !me()) return;
+    const fixP = geoFix((SOS_CANCEL_S + 4) * 1000); // a fix is looked for while the person can still cancel
+    const ov = document.createElement('div');
+    ov.className = 'sos-cd'; ov.setAttribute('role', 'alertdialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', 'Sending SOS');
+    ov.innerHTML = `<div class="sos-cd-in"><div class="sos-cd-ring" style="--k:0"><b id="sos-cd-n">${SOS_CANCEL_S}</b></div>
+      <h2>Sending SOS</h2><p>HQ and your team get an alarm with your live location.</p>
+      <button class="sos-cd-cancel" data-action="sos-cancel">CANCEL</button><p class="small">Tap Cancel if this was a mistake.</p></div>`;
+    document.body.appendChild(ov);
+    const end = Date.now() + SOS_CANCEL_S * 1000;
+    sosCd = { ov, fixP, timer: setInterval(() => {
+      const left = end - Date.now();
+      if (left <= 0) { const p = sosCd.fixP; sosCdClose(); sendSos(p); return; }
+      const n = ov.querySelector('#sos-cd-n'); if (n) n.textContent = Math.ceil(left / 1000);
+      ov.querySelector('.sos-cd-ring').style.setProperty('--k', (1 - left / (SOS_CANCEL_S * 1000)).toFixed(3));
+    }, 100) };
+    try { if (navigator.vibrate) navigator.vibrate(200); } catch (e) { /* none */ }
+  }
+  function sosCdClose() { if (!sosCd) return; clearInterval(sosCd.timer); sosCd.ov.remove(); sosCd = null; }
+
+  // Press-and-hold SOS buttons: [data-hold="sos"] (2 s, with a ring).
+  let hold = null; let holdSwallowUntil = 0;
+  function holdStart(el) {
+    if (hold || sosCd) return;
+    hold = { el, t0: Date.now(), ms: SOS_HOLD_MS, done: false, timer: null, fire: setTimeout(holdFire, SOS_HOLD_MS) };
+    el.classList.add('holding'); hold.timer = setInterval(holdTick, 50); holdTick();
+  }
+  function holdTick() {
+    if (!hold) return; const left = hold.ms - (Date.now() - hold.t0);
+    hold.el.style.setProperty('--hold', Math.min(1, 1 - left / hold.ms).toFixed(3));
+    const n = hold.el.querySelector('.sos-count'); if (n) n.textContent = left > 0 ? `Keep holding… ${Math.ceil(left / 1000)}` : '';
+  }
+  function holdEnd() {
+    if (!hold) return; const h = hold; hold = null;
+    clearTimeout(h.fire); clearInterval(h.timer); h.el.classList.remove('holding'); h.el.style.removeProperty('--hold');
+    const n = h.el.querySelector('.sos-count'); if (n) n.textContent = '';
+    if (!h.done) toast('Press and HOLD the SOS button for 2 seconds');
+  }
+  function holdFire() {
+    if (!hold) return; hold.done = true; holdSwallowUntil = Date.now() + 2000; holdEnd();
+    sosCountdown();
+  }
+  document.addEventListener('pointerdown', (ev) => { const el = ev.target.closest && ev.target.closest('[data-hold]'); if (el && (ev.button === 0 || ev.pointerType !== 'mouse')) holdStart(el); });
+  ['pointerup', 'pointercancel'].forEach((t) => document.addEventListener(t, () => holdEnd()));
+  document.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && !ev.repeat && ev.target.closest && ev.target.closest('[data-hold]')) { ev.preventDefault(); holdStart(ev.target.closest('[data-hold]')); } if (ev.key === 'Escape' && sosCd) { sosCdClose(); toast('SOS cancelled'); } });
+  document.addEventListener('keyup', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') holdEnd(); });
+  document.addEventListener('contextmenu', (ev) => { if (ev.target.closest && ev.target.closest('[data-hold]')) ev.preventDefault(); });
+
+  // Phone alarm: vwg-push (topic 'sos') once the alert is on the server, then again every 60 s while nobody has
+  // acknowledged it (for up to an hour). The function checks the caller is the sender and limits repeats itself.
+  const SOS_Q = 'vwg-sos-push'; const sosPushedAt = new Map(); let sosPushCheckAt = 0;
+  const sosQ = () => { try { return JSON.parse(localStorage.getItem(SOS_Q) || '[]'); } catch (e) { return []; } };
+  const sosQSave = (q) => { try { localStorage.setItem(SOS_Q, JSON.stringify(q.slice(-20))); } catch (e) { /* full */ } };
+  function sosQueuePush(id) { if (CLOUD) sosQSave([...sosQ(), id]); }
+  function sosPushTick() {
+    if (!CLOUD || !cloud.sb || !db.session) return;
+    const synced = db.sync.synced.sosAlerts || {}; const now = Date.now(); const q = sosQ(); const keep = [];
+    const invoke = (a) => { sosPushedAt.set(a.id, now); try { Promise.resolve(cloud.sb.functions.invoke('vwg-push', { body: { topic: 'sos', alertId: a.id } })).catch(() => {}); } catch (e) { /* retried */ } };
+    q.forEach((id) => {
+      const a = db.sosAlerts.find((x) => x.id === id);
+      if (!a || a.staffId !== db.session || a.status === 'resolved' || now - Date.parse(a.createdAt) > SOS_REALERT_FOR_MS) return;
+      if (!synced[id]) { keep.push(id); return; }
+      invoke(a);
+    });
+    sosQSave(keep);
+    db.sosAlerts.forEach((a) => {
+      if (a.staffId !== db.session || a.status !== 'open' || !synced[a.id] || keep.includes(a.id) || q.includes(a.id)) return;
+      const age = now - Date.parse(a.createdAt); if (age > SOS_REALERT_FOR_MS) return;
+      if (now - (sosPushedAt.get(a.id) || Date.parse(a.createdAt)) >= SOS_REALERT_MS) invoke(a);
+    });
+  }
+
+  // In-app alarm for the people an alert is for (never the sender).
+  const sosHidden = new Set(); const sosAckSeen = new Map(); let sosToneT = null; let sosAlarmEl = null; let sosNotified = null;
+  function sosTone() {
+    window.vwgSosTones = (window.vwgSosTones || 0) + 1;
+    try {
+      if (navigator.vibrate) navigator.vibrate([600, 200, 600, 200, 600]);
+      if (!audioCtx) return;
+      const t0 = audioCtx.currentTime;
+      for (let i = 0; i < 6; i++) {
+        const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); const at = t0 + i * 0.32;
+        o.type = 'square'; o.frequency.setValueAtTime(i % 2 ? 740 : 988, at); o.connect(g); g.connect(audioCtx.destination);
+        g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.25, at + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.28);
+        o.start(at); o.stop(at + 0.3);
+      }
+    } catch (e) { /* no audio */ }
+  }
+  function sosHousekeeping() {
+    // The sender's own phone: stop the share when the alert is resolved; buzz once when HQ acknowledges an SOS.
+    let changed = false;
+    db.sosAlerts.forEach((a) => {
+      if (a.staffId !== db.session) return;
+      const s = sosShare(a);
+      if (!sosOpen(a) && s && liveOn(s) && s.staffId === db.session) { stopLiveShare(s, 'SOS resolved'); changed = true; }
+      const n = (a.acks || []).length; const was = sosAckSeen.get(a.id);
+      if (was !== undefined && n > was && sosOpen(a)) {
+        const k = a.acks[a.acks.length - 1];
+        try { if (navigator.vibrate) navigator.vibrate([150, 80, 150]); } catch (e) { /* none */ }
+        toast(`${staffById(k.by)?.isAdmin ? 'HQ' : staffById(k.by)?.name || 'Your team'} has seen your SOS`);
+      }
+      sosAckSeen.set(a.id, n);
+    });
+    if (changed) { save(); syncLiveWatch(); }
+  }
+  function sosCheck() {
+    if (!me()) { sosAlarmClose(); return; }
+    sosHousekeeping();
+    const list = sosForMe().filter((a) => !sosAckedBy(a, db.session) && !sosHidden.has(a.id) && Date.now() - Date.parse(a.createdAt) < SOS_SHOW_MS);
+    if (HQ) hqSosNotify(list);
+    if (!list.length) { sosAlarmClose(); return; }
+    sosAlarmShow(list[0], list.length);
+  }
+  function sosAlarmShow(a, n) {
+    const s = staffById(a.staffId); const site = siteById(a.siteId); const share = sosShare(a); const g = sosWhere(a);
+    const first = (s?.name || 'them').split(' ')[0];
+    if (!sosAlarmEl) {
+      sosAlarmEl = document.createElement('div'); sosAlarmEl.className = 'sos-alarm'; sosAlarmEl.setAttribute('role', 'alertdialog'); sosAlarmEl.setAttribute('aria-modal', 'true');
+      sosAlarmEl.innerHTML = '<div class="sa-in"><div id="sa-info"></div><div id="sa-mapbox"></div><div id="sa-btns"></div></div>';
+      document.body.appendChild(sosAlarmEl); document.body.classList.add('sos-alarm-open');
+      sosTone(); sosToneT = setInterval(sosTone, 4000);
+    }
+    sosAlarmEl.setAttribute('aria-label', `SOS – ${sosName(a)}`);
+    const info = `<div class="sa-badge">SOS</div><h2 id="sa-title">SOS – ${esc(sosName(a))}</h2>
+      <div class="sa-sub">${fmtTime(new Date(a.createdAt))}${site ? ' · ' + esc(site.name) : ''}${g ? ` · ±${g.acc} m · updated <span class="live-ago" data-t="${g.t || a.createdAt}">${liveAgo(g.t || a.createdAt)}</span>` : ' · no location yet'}</div>
+      ${(a.acks || []).length ? `<div class="sa-acks">Seen by ${a.acks.map((k) => esc(staffById(k.by)?.name || 'staff') + ' ' + fmtTime(new Date(k.at))).join(', ')}</div>` : ''}
+      ${n > 1 ? `<div class="sa-more">${n - 1} more alert${n > 2 ? 's' : ''} after this one</div>` : ''}`;
+    const box = sosAlarmEl.querySelector('#sa-info'); if (box.dataset.h !== info) { box.dataset.h = info; box.innerHTML = info; }
+    const mapKey = a.id + '|' + (share && share.last ? share.id : g ? 'geo' : 'none');
+    const mb = sosAlarmEl.querySelector('#sa-mapbox');
+    if (mb.dataset.k !== mapKey) {
+      mb.dataset.k = mapKey;
+      mb.innerHTML = share && share.last ? `<div class="live-map sa-map" data-share="${share.id}" role="img" aria-label="Map of ${esc(sosName(a))}'s location"></div>` : '';
+      if (share && share.last) mountLiveMaps();
+    }
+    const btns = `${g ? `<div class="live-links">${liveLinks(g)}</div>` : ''}
+      <button class="btn btn-block sa-ack" data-action="sos-ack" data-id="${a.id}">Acknowledge</button>
+      <div class="sa-row">${s?.phone ? `<a class="btn sa-call" href="tel:${esc(s.phone.replace(/\s+/g, ''))}">Call ${esc(first)}</a>` : ''}<a class="btn sa-999" href="tel:${esc(CONFIG.emergencyPhone)}">Call ${esc(CONFIG.emergencyPhone)}</a></div>
+      <div class="sa-row"><button class="btn sa-ghost" data-action="sos-open" data-id="${a.id}">Details</button><button class="btn sa-ghost" data-action="sos-hide" data-id="${a.id}">Hide</button></div>`;
+    const bb = sosAlarmEl.querySelector('#sa-btns'); if (bb.dataset.h !== btns) { bb.dataset.h = btns; bb.innerHTML = btns; }
+  }
+  function sosAlarmClose() {
+    if (!sosAlarmEl) return;
+    clearInterval(sosToneT); sosToneT = null; sosAlarmEl.remove(); sosAlarmEl = null; document.body.classList.remove('sos-alarm-open'); lmPrune();
+  }
+  // HQ desktop pop-up (with "Turn on alerts") for each new alert.
+  function hqSosNotify(list) {
+    const ids = list.map((a) => a.id);
+    if (sosNotified === null) { sosNotified = new Set(); }
+    ids.filter((id) => !sosNotified.has(id)).forEach((id) => {
+      sosNotified.add(id); if (!hq.alertsOn) return;
+      const a = db.sosAlerts.find((x) => x.id === id);
+      try { new Notification(`SOS – ${sosName(a)}`, { body: 'Open the HQ console.', icon: 'icon-192.png', requireInteraction: true, tag: 'sos-' + id }); } catch (e) { /* not allowed */ }
+    });
+  }
+  function sosAck(id) {
+    const a = db.sosAlerts.find((x) => x.id === id); if (!a || a.staffId === db.session || !sosVisible(a)) return;
+    if (!sosAckedBy(a, db.session)) {
+      const t = new Date().toISOString();
+      a.acks = [...(a.acks || []), { by: db.session, at: t }];
+      if (a.status === 'open') a.status = 'acknowledged';
+      a.log = [...(a.log || []), { t, by: db.session, ev: 'acknowledged' }];
+      save(); toast(`SOS acknowledged`);
+    }
+    sosCheck(); render();
+  }
+  const canResolveSos = (a) => !!a && sosOpen(a) && (me()?.isAdmin || a.staffId === db.session);
+  function sheetSosResolve(id) {
+    const a = db.sosAlerts.find((x) => x.id === id); if (!canResolveSos(a)) return;
+    const mine = a.staffId === db.session;
+    openSheet(`<h2>${mine ? "I'm safe – end my SOS" : `Resolve SOS – ${esc(sosName(a))}`}</h2>
+      <form class="form"><p class="muted" style="margin-top:0">${mine ? 'This tells HQ and your team you are safe, stops the alarm and stops sharing your location.' : 'Closes the alert for everyone. The note is kept on the incident record.'}</p>
+      <div class="field"><label>What happened / outcome</label><textarea class="input" name="note" required placeholder="${mine ? "I'm safe." : 'e.g. Spoke to them, false alarm / police attended'}">${mine ? "I'm safe." : ''}</textarea></div>
+      <div class="error"></div><button class="btn btn-gold btn-block" type="submit">${mine ? "I'm safe – resolve" : 'Mark resolved'}</button></form>`, (d) => {
+      const note = (d.note || '').trim(); if (note.length < 2) return 'Add a short note';
+      const b = db.sosAlerts.find((x) => x.id === id); if (!canResolveSos(b)) return null;
+      const t = new Date().toISOString();
+      Object.assign(b, { status: 'resolved', resolvedAt: t, resolvedBy: db.session, resolution: note.slice(0, 1000) });
+      b.log = [...(b.log || []), { t, by: db.session, ev: 'resolved', note: note.slice(0, 1000) }];
+      addOccurrence(`SOS for ${sosName(b)} resolved: ${note.slice(0, 200)}`, 'sos', b.siteId);
+      sosHousekeeping(); save(); sosCheck(); render(); toast(`SOS resolved`);
+      return null;
+    });
+  }
+  // Fixed red SOS button (staff app), the hold ring, and the strip shown while an alert is open.
+  const sosFabHtml = () => `<button class="sos-fab" data-hold="sos" aria-label="SOS: press and hold for 2 seconds"><span>SOS</span><i class="sos-count" aria-hidden="true"></i></button>`;
+  function sosStrip() {
+    const mine = HQ ? null : mySos(); const others = sosForMe();
+    if (!mine && !others.length) return '';
+    const nav = HQ ? 'hq-sos' : 'sos';
+    if (others.length) { const a = others[0]; return `<button class="sos-strip" data-nav="${nav}">🆘 ${others.length > 1 ? `${others.length} active alerts · ` : ''}SOS – ${esc(sosName(a))} · ${sosAckedBy(a, db.session) ? 'you acknowledged' : 'tap to respond'}</button>`; }
+    const k = sosFirstAck(mine);
+    return `<button class="sos-strip mine" data-nav="sos">🆘 Your SOS is active · ${k ? 'HQ has seen it' : 'waiting for HQ'} · tap for details</button>`;
+  }
+  function sosStatusText(a) {
+    if (CLOUD && !(db.sync.synced.sosAlerts || {})[a.id]) return `<b>Sending…</b> If this does not change to <b>Sent</b> in a few seconds you may have no signal: <b>call ${esc(CONFIG.emergencyPhone)}</b>.`;
+    const k = sosFirstAck(a); const t = (a.acks || [])[0];
+    if (k) return `<b>HQ has seen your SOS – ${esc(staffById(k.by)?.name || 'HQ')} at ${fmtTime(new Date(k.at))}</b>`;
+    if (t) return `<b>${esc(staffById(t.by)?.name || 'Your team')} has seen your SOS at ${fmtTime(new Date(t.at))}.</b> Waiting for HQ…`;
+    return CLOUD ? `<b>SOS sent at ${fmtTime(new Date(a.createdAt))}.</b> HQ and your team have been alerted. Waiting for HQ to acknowledge…` : `<b>SOS raised at ${fmtTime(new Date(a.createdAt))}.</b> Demo mode: the alert stays on this device.`;
+  }
+  function sosLogHtml(a) {
+    return `<ul class="sos-log">${(a.log || []).map((x) => `<li><time>${fmtStamp(x.t)}</time> ${esc(cap(x.ev))} · ${esc(staffById(x.by)?.name || 'Unknown')}${x.note ? ` · “${esc(x.note)}”` : ''}</li>`).join('')}</ul>`;
+  }
+  function sosCardHtml(a, { map = true } = {}) {
+    const s = staffById(a.staffId); const site = siteById(a.siteId); const g = sosWhere(a); const share = sosShare(a);
+    return `<div class="sos-card ${sosOpen(a) ? 'open' : 'done'}" data-sos="${a.id}">
+      <div class="sos-card-head"><span class="sa-badge">SOS</span><b>SOS – ${esc(sosName(a))}</b>${sosOpen(a) ? '' : ' <span class="status st-confirmed">Resolved</span>'}</div>
+      <div class="small">${fmtStamp(a.createdAt)}${site ? ' · ' + esc(site.name) : ''}${g ? ` · ±${g.acc} m · <span class="live-ago" data-t="${g.t || a.createdAt}">${liveAgo(g.t || a.createdAt)}</span>` : ' · no location'}</div>
+      <div class="small">${(a.acks || []).length ? 'Acknowledged by ' + a.acks.map((k) => `${esc(staffById(k.by)?.name || 'staff')} ${fmtTime(new Date(k.at))}`).join(', ') : sosOpen(a) ? '<b>Not acknowledged yet</b>' : ''}</div>
+      ${a.resolvedAt ? `<div class="small">Resolved by ${esc(staffById(a.resolvedBy)?.name || 'Unknown')} ${fmtStamp(a.resolvedAt)} · “${esc(a.resolution || '')}”</div>` : ''}
+      ${map && share && share.last && sosOpen(a) ? `<div class="live-map-wrap"><div class="live-map" data-share="${share.id}" role="img" aria-label="Map of ${esc(sosName(a))}'s location"></div><button class="live-expand" data-action="live-full" data-id="${share.id}">⤢ Full map</button></div>` : ''}
+      ${g ? `<div class="live-links">${liveLinks(g)}</div>` : ''}
+      <div class="sos-card-btns">${sosOpen(a) && a.staffId !== db.session && !sosAckedBy(a, db.session) ? `<button class="btn btn-red btn-sm" data-action="sos-ack" data-id="${a.id}">Acknowledge</button>` : ''}
+        ${canResolveSos(a) ? `<button class="btn btn-gold btn-sm" data-action="sos-resolve" data-id="${a.id}">Resolve</button>` : ''}
+        ${sosOpen(a) && s?.phone && a.staffId !== db.session ? `<a class="btn btn-ghost btn-sm" href="tel:${esc(s.phone.replace(/\s+/g, ''))}">Call ${esc(s.name.split(' ')[0])}</a>` : ''}</div>
+      <details class="sos-details"><summary>Incident log</summary>${sosLogHtml(a)}</details>
+    </div>`;
+  }
+  function viewSos() {
+    const a = mySos(); const others = sosForMe();
+    const recent = db.sosAlerts.filter((x) => sosVisible(x) && !sosOpen(x) && Date.now() - Date.parse(x.resolvedAt || x.createdAt) < 7 * 86400000).sort(byNewest).slice(0, 10);
+    return topbar('SOS & Emergency') + `<div class="page white"><div class="pad">
+      ${a ? `<div class="sos-mine" role="status"><div class="sos-mine-head">🆘 SOS ACTIVE</div><p>${sosStatusText(a)}</p>
+          <p class="small">Your live location is shared${a.thread && a.thread.startsWith('site:') ? ' with your team and HQ' : ' with HQ'} until ${sosShare(a) ? fmtTime(new Date(sosShare(a).expiresAt)) : '—'}. Keep the app open on screen.</p>
+          <a class="btn btn-block sos-999" href="tel:${esc(CONFIG.emergencyPhone)}">Call ${esc(CONFIG.emergencyPhone)}</a>
+          ${a.thread ? `<button class="btn btn-ghost btn-block" data-nav="thread" data-id="${esc(a.thread)}" style="margin-top:8px">Open the conversation</button>` : ''}
+          <button class="btn btn-gold btn-block" data-action="sos-resolve" data-id="${a.id}" style="margin-top:8px">I'm safe – end SOS</button>
+          <details class="sos-details"><summary>Incident log</summary>${sosLogHtml(a)}</details></div>`
+        : `<div class="sos-hold-wrap"><button class="sos-big" data-hold="sos" aria-label="SOS: press and hold for 2 seconds"><b>SOS</b><span>PRESS &amp; HOLD</span><i class="sos-count" aria-hidden="true"></i></button>
+          <p class="small muted">Hold for 2 seconds, then you have 5 seconds to cancel. HQ and your team on this job get an alarm with your live location for ${SOS_SHARE_MIN} minutes.</p></div>`}
+      <div class="em-calls"><a class="em-999" href="tel:999">Call 999</a><a class="em-112" href="tel:112">Call 112</a></div>
+      <div class="sos-links"><button class="btn btn-dark btn-block" data-action="em-here">🏥 Nearest A&amp;E, police &amp; fire</button>
+        <button class="btn btn-ghost btn-block" data-nav="recces" style="margin-top:8px">Route recce</button></div>
+      ${others.length ? `<h3 class="sos-h">Active alerts</h3>${others.map((x) => sosCardHtml(x)).join('')}` : ''}
+      ${recent.length ? `<details class="sos-recent"><summary>Recent alerts (7 days)</summary>${recent.map((x) => sosCardHtml(x, { map: false })).join('')}</details>` : ''}
+    </div></div>`;
+  }
+  // HQ: active alerts (map + trail, acknowledge, resolve) and the last 30 days for the incident record.
+  function viewHqSos() {
+    const active = db.sosAlerts.filter((a) => sosOpen(a) && sosVisible(a)).sort(byNewest);
+    const past = db.sosAlerts.filter((a) => !sosOpen(a) && Date.now() - Date.parse(a.createdAt) < 30 * 86400000).sort(byNewest);
+    const rows = past.map((a) => `<tr><td class="nw">${fmtStamp(a.createdAt)}</td><td>${who(staffById(a.staffId))}</td><td>${esc(siteById(a.siteId)?.name || '—')}</td>
+      <td>${(a.acks || []).map((k) => `${esc(staffById(k.by)?.name || '')} ${fmtTime(new Date(k.at))}`).join('<br>') || '—'}</td><td>${a.resolvedAt ? `${esc(staffById(a.resolvedBy)?.name || '')} ${fmtStamp(a.resolvedAt)}<span class="sub">${esc(a.resolution || '')}</span>` : '—'}</td><td><details><summary>Log</summary>${sosLogHtml(a)}</details></td></tr>`);
+    return `<section class="hq-panel"><div class="hq-panel-head"><h2>🆘 Active alerts (${active.length})</h2><span class="muted small">Live location updates about every 5 s while the sender's app is open</span></div>
+        ${active.length ? `<div class="hq-sos-grid">${active.map((a) => sosCardHtml(a)).join('')}</div>` : '<div class="empty">No active SOS alerts.</div>'}</section>
+      <section class="hq-panel"><div class="hq-panel-head"><h2>Last 30 days</h2></div>${hqTable(['Raised', 'Staff', 'Site', 'Acknowledged', 'Resolved', ''], rows, 'No resolved alerts in the last 30 days.')}</section>`;
+  }
+
+  // ---------- Emergency services finder + route recce (build 32) ----------
+  // A&E, police and fire stations come from uk-services.json, shipped with the app and kept for offline use
+  // (UK only; official open data, built by tools/build_uk_services.py). Outside the UK the app never says "none":
+  // it shows 112 first and a Google Maps search.
+  // Two free public OpenStreetMap services are still called straight from the phone:
+  //   OSRM demo server (router.project-osrm.org) for driving routes and drive times,
+  //   Nominatim (nominatim.openstreetmap.org) to turn an address into a position (max 1 request a second).
+  // Both have fair-use limits: fine for our volume (a few searches per job). Addresses are cached on the phone
+  // for 30 days. If use grows, move to self-hosted or paid equivalents. A browser can't set its own User-Agent,
+  // so these services see the app's address as the Referer, which is how they ask web apps to identify
+  // themselves. Data © OpenStreetMap contributors (ODbL), credited wherever it is shown.
+  const OSRM = 'https://router.project-osrm.org';
+  const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+  const OSM_CACHE = 'vwg-osm-cache'; const OSM_TTL = 24 * 3600000; const GEOCODE_TTL = 30 * 86400000;
+  const OSM_CREDIT = 'Map data © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>';
+  const SVC_KINDS = [['ae', '24-hour A&E', '#c62828'], ['police', 'Police stations', '#1f5fae'], ['fire', 'Fire stations', '#e65100']];
+  const SVC_NAME = { ae: 'Hospital A&E', police: 'Police station', fire: 'Fire station' };
+  const SVC_COLOR = Object.fromEntries(SVC_KINDS.map(([k, , c]) => [k, c]));
+  function osmCacheAll() { try { return JSON.parse(localStorage.getItem(OSM_CACHE) || '{}'); } catch (e) { return {}; } }
+  function osmCacheGet(k) { const e = osmCacheAll()[k]; return e && Date.now() - e.t < (e.ttl || OSM_TTL) ? e.v : null; }
+  function osmCachePut(k, v, ttl = OSM_TTL) {
+    const c = osmCacheAll(); c[k] = { t: Date.now(), ttl, v };
+    const keep = Object.keys(c).filter((x) => Date.now() - c[x].t < (c[x].ttl || OSM_TTL)).sort((a, b) => c[b].t - c[a].t).slice(0, 60);
+    try { localStorage.setItem(OSM_CACHE, JSON.stringify(Object.fromEntries(keep.map((x) => [x, c[x]])))); } catch (e) { /* full: no cache */ }
+  }
+  async function osmFetch(url, opts = {}, ms = 20000) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+    try {
+      const r = await fetch(url, { ...opts, signal: ctl.signal, credentials: 'omit', referrerPolicy: 'strict-origin-when-cross-origin' });
+      if (!r.ok) throw new Error(r.status === 429 ? 'the free map service is busy' : `the map service answered ${r.status}`);
+      return await r.json();
+    } catch (e) { throw new Error(e.name === 'AbortError' ? 'the map service took too long' : /fetch|network/i.test(e.message) ? 'no connection to the map service' : e.message); } finally { clearTimeout(t); }
+  }
+  // Northern Ireland and Great Britain are kept apart: the nearest place in a straight line can be across the sea.
+  const isNi = (lat, lng) => lat > 53.9 && lat < 55.38 && lng < -5.38 && !(lat > 55.25 && lng > -6);
+  // The list is loaded once, when first needed. A failed or damaged load throws and is never remembered, so it
+  // can't be shown (or saved) as "nothing nearby".
+  let svcP = null;
+  function svcData() {
+    if (!svcP) {
+      svcP = (async () => {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+        try {
+          const r = await fetch('./uk-services.json', { signal: ctl.signal }); if (!r.ok) throw new Error('missing');
+          const d = await r.json();
+          if (!(d.ae?.length > 150 && d.police?.length > 500 && d.fire?.length > 500 && d.uk?.length)) throw new Error('incomplete');
+          const places = SVC_KINDS.flatMap(([kind]) => d[kind].map(([name, lat, lng, addr, note], i) => ({ id: kind + i, kind, name, lat, lng, addr: addr || '', note: note || '', ni: isNi(lat, lng) })));
+          return { date: d.date, places, uk: d.uk };
+        } catch (e) { throw new Error('the emergency services list did not load'); } finally { clearTimeout(t); }
+      })();
+      svcP.catch(() => { svcP = null; });
+    }
+    return svcP;
+  }
+  // Inside the UK outline, or within 3 km of it (the outline is simplified along the coast)?
+  function inUk(d, lat, lng) {
+    const k = Math.cos(lat * Math.PI / 180) * 111320; let near = false;
+    const hit = d.uk.some((ring) => {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [yi, xi] = ring[i]; const [yj, xj] = ring[j];
+        if ((yi > lat) !== (yj > lat) && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+        const ax = (xj - lng) * k, ay = (yj - lat) * 110540, dx = (xi - xj) * k, dy = (yi - yj) * 110540; const l = dx * dx + dy * dy;
+        const t = l ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l)) : 0; if (Math.hypot(ax + t * dx, ay + t * dy) < 3000) near = true;
+      }
+      return inside;
+    });
+    return hit || near;
+  }
+  // The nearest of each kind to a point, however far away. Outside the UK: { outside: true } and no places.
+  async function findServices(lat, lng) {
+    const d = await svcData(); const at = new Date().toISOString();
+    if (!inUk(d, lat, lng)) return { lat, lng, at, date: d.date, outside: true, places: [] };
+    const ni = isNi(lat, lng);
+    const all = d.places.filter((p) => p.ni === ni).map((p) => ({ ...p, dist: distanceM({ lat, lng }, p) })).sort((a, b) => a.dist - b.dist);
+    return { lat, lng, at, date: d.date, outside: false, ni, places: SVC_KINDS.flatMap(([k]) => all.filter((p) => p.kind === k).slice(0, 8)) }; // 5 are shown, after sorting by drive time
+  }
+  // Drive time + road distance from one point to each place (one OSRM table request). Best effort.
+  async function driveTimes(from, places) {
+    if (!places.length) return;
+    try {
+      const pts = [from, ...places].map((p) => `${p.lng},${p.lat}`).join(';');
+      const d = await osmFetch(`${OSRM}/table/v1/driving/${pts}?sources=0&annotations=duration,distance`, {}, 15000);
+      places.forEach((p, i) => { const s = d.durations?.[0]?.[i + 1]; const m = d.distances?.[0]?.[i + 1]; if (s != null) p.drive = { s: Math.round(s), m: m != null ? Math.round(m) : null }; });
+    } catch (e) { /* straight-line distance only */ }
+  }
+  // Address -> position (Nominatim), one request a second at most, cached 30 days.
+  let nomLast = 0; let nomChain = Promise.resolve();
+  function geocode(q) {
+    q = String(q || '').trim(); if (!q) return Promise.resolve(null);
+    const key = 'geo:' + q.toLowerCase(); const hit = osmCacheGet(key); if (hit) return Promise.resolve(hit);
+    const run = async () => {
+      const wait = nomLast + 1100 - Date.now(); if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      nomLast = Date.now();
+      const d = await osmFetch(`${NOMINATIM}?format=jsonv2&limit=1&q=${encodeURIComponent(q)}`, { headers: { 'Accept-Language': 'en-GB,en' } }, 15000);
+      const g = d && d[0] ? { lat: +(+d[0].lat).toFixed(5), lng: +(+d[0].lon).toFixed(5), label: d[0].display_name } : null;
+      if (g) osmCachePut(key, g, GEOCODE_TTL);
+      return g;
+    };
+    const p = nomChain.then(run, run); nomChain = p.catch(() => {}); return p;
+  }
+  const fmtMins = (s) => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${pad(m % 60)} min`; };
+  const fmtKm = (m) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} km` : `${Math.round(m)} m`);
+  // By name and full postcode where the list has one (it leads to the right entrance), else by position.
+  const navTo = (p) => {
+    const to = p.kind && /(^|\s)[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}$/.test(p.addr || '') && !/near /.test(p.addr) ? encodeURIComponent(`${p.name}, ${p.addr}`) : `${p.lat},${p.lng}`;
+    return `<a class="btn btn-gold btn-sm" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&amp;destination=${to}&amp;travelmode=driving">Navigate</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${to}&amp;dirflg=d">Apple Maps</a>`;
+  };
+  // Google Maps search for what is open near a point (or near the phone): always offered, and the only list outside the UK.
+  const gSearch = (what, pt) => `https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(what + (pt ? ` near ${pt.lat},${pt.lng}` : ' near me'))}`;
+  const gButtons = (pt) => `<div class="em-google"><a class="btn btn-dark" target="_blank" rel="noopener" href="${gSearch('hospital emergency department', pt)}">Hospitals on Google Maps</a><a class="btn btn-dark" target="_blank" rel="noopener" href="${gSearch('police station', pt)}">Police on Google Maps</a></div>`;
+  const svcDateText = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : 'unknown');
+  const SVC_CREDIT = 'Emergency services list: NHS England, Public Health Scotland, StatsWales, NI Direct and data.police.uk (Open Government Licence v3.0); Wikidata. Contains OS data © Crown copyright and database right 2026. Contains Royal Mail data © Royal Mail copyright and database right 2026. Contains National Statistics data © Crown copyright and database right 2026.';
+  // Run-sheet places this person can pick (their sites; managers all): yesterday to 14 days ahead.
+  function runPlaces() {
+    const from = ymd(addDays(new Date(), -1)); const to = ymd(addDays(new Date(), 14)); const out = [];
+    const mine = new Set(myShifts().map((s) => s.siteId));
+    (me()?.isAdmin ? db.sites : db.sites.filter((x) => mine.has(x.id))).forEach((site) => (site.movements || []).filter((m) => m.date >= from && m.date <= to).forEach((m) => {
+      [m.from, m.to].filter(Boolean).forEach((a) => { if (!out.some((x) => x.addr === a)) out.push({ addr: a, site, date: m.date }); });
+    }));
+    return out.sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  function viewEmergency() {
+    const s = ui.em || {}; const r = s.res;
+    const item = (p) => `<div class="em-item"><div class="em-main"><b>${esc(p.name)}</b>
+        <div class="small">${fmtKm(p.dist)} straight line${p.drive ? ` · ~${fmtMins(p.drive.s)} drive${p.drive.m ? ` (${fmtKm(p.drive.m)})` : ''}` : ''}</div>
+        ${p.addr ? `<div class="small muted">${esc(p.addr)}</div>` : ''}${p.note ? `<div class="small muted">${esc(p.note)}</div>` : ''}</div>
+      <div class="em-btns">${navTo(p)}</div></div>`;
+    const places = runPlaces();
+    return topbar('Emergency Services', { left: ui.stack.length ? 'back' : 'menu' }) + `<div class="page white"><div class="pad">
+      ${r && r.outside ? `<div class="em-calls one"><a class="em-999" href="tel:112">Call 112</a></div>
+      <div class="small muted" style="text-align:center;margin:-2px 0 12px">Life at risk: call 112 first (works across Europe). Outside Europe, use the local emergency number.</div>` : `<div class="em-calls"><a class="em-999" href="tel:999">Call 999</a><a class="em-112" href="tel:112">Call 112</a></div>
+      <div class="small muted" style="text-align:center;margin:-2px 0 12px">Life at risk: call 999 (UK) or 112 (anywhere in Europe) first. UK non-emergency: police 101 · NHS 111.</div>`}
+      <button class="btn btn-dark btn-block" data-action="em-here">📍 Near my location</button>
+      <form id="em-form" class="em-form"><input class="input" id="em-q" name="q" placeholder="or type an address / postcode" value="${esc(s.q || '')}" autocomplete="off" aria-label="Address"><button class="btn btn-gold" type="submit">Search</button></form>
+      ${places.length ? `<select class="input em-pick" data-action-change="em-pick" aria-label="Pick a run-sheet address"><option value="">Pick a run-sheet address…</option>${places.map((x) => `<option value="${esc(x.addr)}">${esc(dayTitle(x.date).replace(/ - .*/, ''))} ${esc(x.date.slice(8))}/${esc(x.date.slice(5, 7))} · ${esc(x.addr)}</option>`).join('')}</select>` : ''}
+      ${s.busy ? `<div class="em-busy">${esc(s.busy)}</div>` : ''}
+      ${s.err ? `<div class="em-err" role="alert">${esc(s.err)}</div>${gButtons(s.pt)}` : ''}
+      ${r && r.outside ? `<div class="em-for"><b>${esc(s.label || 'This spot')}</b> is outside the UK.</div>
+        <p>Our own list only covers the UK. Use Google Maps for the nearest hospital and police station:</p>${gButtons(r)}` : ''}
+      ${r && !r.outside ? `<div class="em-for">Nearest to <b>${esc(s.label || 'this spot')}</b>${s.found ? `<div class="small muted">Found: ${esc(s.found)}. Wrong place? Add the town.</div>` : ''}</div>
+        ${!s.busy && r.places.length && !r.places.some((p) => p.drive) && r.timed ? '<p class="small"><b>No drive times</b> (no connection): sorted by straight line. Check the first one is not across water.</p>' : ''}
+        ${SVC_KINDS.map(([k, label]) => { const list = r.places.filter((p) => p.kind === k).slice(0, 5); return `<h3 class="em-h em-${k}">${esc(label)}</h3>${k === 'police' ? '<p class="small muted">Not all have a public front desk. Check opening hours before you travel.</p>' : ''}${list.map(item).join('') || `<p class="small">${r.ni && k === 'fire' ? 'Our list has no fire stations in Northern Ireland.' : 'Not on our list here.'} Call 999 for the fire service.</p>`}`; }).join('')}
+        <h3 class="em-h">Search live instead</h3>${gButtons(r)}
+        <p class="small muted">List dated ${svcDateText(r.date)}. A&amp;E departments that see adults 24 hours a day; hospitals can change or divert, so listen to 999. Fire stations may be unstaffed.</p>` : ''}
+      <p class="small muted em-credit">${SVC_CREDIT} ${OSM_CREDIT} · routing © OSRM</p>
+    </div></div>`;
+  }
+  async function emSearch(where) {
+    ui.em = { ...(ui.em || {}), busy: where.q ? 'Finding the address…' : 'Finding your location…', err: '', res: null, pt: null, label: '', found: '', q: where.q || (ui.em || {}).q || '' };
+    const em = ui.em; const show = () => { if (ui.em === em && ui.route === 'emergency') render(); }; // a newer search wins
+    if (ui.route !== 'emergency') go('emergency'); else render();
+    try {
+      let pt = where.pt;
+      if (!pt && where.q) { const g = await geocode(where.q); if (!g) throw new Error(`could not find "${where.q}". Try adding the town or postcode`); pt = { lat: g.lat, lng: g.lng, label: where.q, found: g.label }; }
+      if (!pt) { const g = await geoFix(15000); if (!g) throw new Error('your location is not available. Allow location for this app, or type an address'); pt = { lat: g.lat, lng: g.lng, label: `your location (±${g.acc} m)` }; }
+      em.busy = 'Looking for A&E, police and fire stations…'; em.label = pt.label; em.found = pt.found || ''; em.pt = { lat: pt.lat, lng: pt.lng }; show();
+      const res = await findServices(pt.lat, pt.lng); em.res = res; em.busy = ''; show(); // shown at once; drive times follow
+      if (res.places.length) { await driveTimes(pt, res.places); res.timed = true;
+        if (res.places.every((p) => p.drive)) res.places.sort((a, b) => a.drive.s - b.drive.s); // e.g. the far side of an estuary goes down
+        show();
+      }
+    } catch (e) { em.err = `Could not search: ${e.message}. Call 999 or 112 in an emergency.`; em.busy = ''; show(); }
+  }
+
+  // Route recce: start + destination, up to 3 routes (OSRM), A&E / police / fire within ~1 km of each route,
+  // notes per route and stamped photos, saved as recces/<id> for the team on that job and HQ, and printable.
+  const RC_NOTES = [['choke', 'Choke points'], ['parking', 'Parking'], ['drop', 'Drop-off / pick-up point'], ['haven', 'Safe havens'], ['other', 'Other notes']];
+  const RC_MAX_PHOTOS = 8;
+  const rcName = (i) => `Route ${'ABC'[i]}`;
+  const rcColor = (d, i) => { const m = d.main || 0; if (i === m) return LM_GOLD; return [0, 1, 2].filter((x) => x !== m).indexOf(i) === 0 ? LM_BLUE : LM_GREY; };
+  const canEditRecce = (r) => !!r && (!r.staffId || r.staffId === db.session || me()?.isAdmin);
+  const reccesVisible = () => db.recces.filter((r) => me()?.isAdmin || r.staffId === db.session || (r.siteId && mySiteIds().includes(r.siteId)));
+  function rcNew(p = {}) {
+    const e = openEntry(db.session);
+    return { id: 'rc-' + uid(), isNew: true, title: '', siteId: p.siteId || e?.siteId || myShifts().filter((s) => s.date >= ymd(new Date()))[0]?.siteId || null, date: p.date || ymd(new Date()), leg: p.leg || null,
+      start: { label: p.from || '', lat: null, lng: null }, end: { label: p.to || '', lat: null, lng: null }, routes: [], main: 0, photos: [], staffId: db.session };
+  }
+  // Douglas-Peucker on [lat, lng] points (metres, local projection), loosened until at most `max` points remain.
+  function simplifyLine(pts, max) {
+    if (pts.length <= max) return pts;
+    const k = Math.cos(pts[0][0] * Math.PI / 180) * 111320;
+    const xy = pts.map(([la, ln]) => [ln * k, la * 110540]);
+    const segD = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1]; const l = dx * dx + dy * dy; let t = l ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+    let tol = 5; let keep;
+    for (;;) {
+      keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1; const st = [[0, pts.length - 1]];
+      while (st.length) { const [i, j] = st.pop(); let m = 0, mi = -1; for (let x = i + 1; x < j; x++) { const d = segD(xy[x], xy[i], xy[j]); if (d > m) { m = d; mi = x; } } if (m > tol) { keep[mi] = 1; st.push([i, mi], [mi, j]); } }
+      const n = keep.reduce((a, b) => a + b, 0); if (n <= max) break; tol *= 1.6;
+    }
+    return pts.filter((_, i) => keep[i]);
+  }
+  // How far a place is from a route line and how far along the route its nearest point is (metres).
+  function alongRoute(line, p) {
+    const k = Math.cos(p.lat * Math.PI / 180) * 111320; const P = [p.lng * k, p.lat * 110540];
+    let best = Infinity, along = 0, run = 0;
+    for (let i = 1; i < line.length; i++) {
+      const A = [line[i - 1][1] * k, line[i - 1][0] * 110540]; const B = [line[i][1] * k, line[i][0] * 110540];
+      const dx = B[0] - A[0], dy = B[1] - A[1]; const L = Math.hypot(dx, dy); let t = L ? ((P[0] - A[0]) * dx + (P[1] - A[1]) * dy) / (L * L) : 0; t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(P[0] - A[0] - t * dx, P[1] - A[1] - t * dy);
+      if (d < best) { best = d; along = run + t * L; }
+      run += L;
+    }
+    return { off: best, along };
+  }
+  async function rcPlan() {
+    const d = ui.rc; if (!d) return;
+    d.err = ''; d.svcErr = '';
+    try {
+      for (const end of ['start', 'end']) {
+        const p = d[end];
+        if (!p.label && p.lat == null) throw new Error('enter a start and a destination');
+        if (p.lat == null || p.dirty) {
+          d.busy = 'Finding the addresses…'; render();
+          const g = await geocode(p.label); if (!g) throw new Error(`could not find "${p.label}". Try adding the town or postcode`);
+          Object.assign(p, { lat: g.lat, lng: g.lng, found: g.label, dirty: false });
+        }
+      }
+      d.busy = 'Working out routes…'; render();
+      const r = await osmFetch(`${OSRM}/route/v1/driving/${d.start.lng},${d.start.lat};${d.end.lng},${d.end.lat}?alternatives=true&overview=full&geometries=geojson&steps=false`, {}, 20000);
+      if (r.code !== 'Ok' || !r.routes || !r.routes.length) throw new Error('no driving route was found between these places');
+      const old = d.routes || [];
+      d.routes = r.routes.slice(0, 3).map((x, i) => ({ distance: Math.round(x.distance), duration: Math.round(x.duration), via: (x.legs && x.legs[0] && x.legs[0].summary) || '',
+        line: simplifyLine(x.geometry.coordinates.map(([ln, la]) => [+la.toFixed(5), +ln.toFixed(5)]), 400), notes: (old[i] && old[i].notes) || {}, services: [], svc: 'failed' }));
+      d.main = 0;
+      if (!d.title) d.title = `${d.start.label.split(',')[0]} → ${d.end.label.split(',')[0]}`;
+      d.busy = 'Finding A&E, police and fire stations along the routes…'; render();
+      try { await rcServices(d); } catch (e) { d.svcErr = `Could not load emergency services along the routes: ${e.message}. Try again later.`; }
+    } catch (e) { d.err = `Could not plan the route: ${e.message}.`; }
+    d.busy = ''; if (ui.rc === d) render();
+  }
+  async function rcServices(d) {
+    const data = await svcData();
+    d.routes.forEach((r) => {
+      const out = r.line.filter(([la, ln]) => !inUk(data, la, ln)).length;
+      r.svc = out === r.line.length ? 'outside' : out ? 'part' : r.line.some(([la, ln]) => isNi(la, ln)) ? 'ni' : 'ok'; r.svcDate = data.date;
+      r.services = data.places.map((p) => { const m = alongRoute(r.line, p); return m.off <= 1000 ? { ...p, off: Math.round(m.off), along: Math.round(m.along) } : null; })
+        .filter(Boolean).sort((a, b) => a.along - b.along);
+    });
+  }
+  // What the list does not cover, in words: shown with the route and on the print. '' = fully checked.
+  const rcSvcGap = (r) => (r.svc === 'ok' ? '' : r.svc === 'outside' ? 'This route is outside the UK, which our list does not cover. Emergency number: 112. Use Google Maps for hospitals and police.'
+    : r.svc === 'ni' ? 'Our list has no fire stations in Northern Ireland.' : r.svc === 'part' ? 'Part of this route is outside the UK, which our list does not cover. Emergency number there: 112.' : 'Emergency services were not checked for this route (the list did not load). Press Plan again.');
+  function rcRecord(d) {
+    const clean = (p) => ({ label: p.label, lat: p.lat, lng: p.lng, found: p.found || '' });
+    return { id: d.id, staffId: d.staffId || db.session, siteId: d.siteId || null, date: d.date || null, leg: d.leg || null, title: (d.title || '').trim().slice(0, 140),
+      start: clean(d.start), end: clean(d.end), routes: d.routes, main: d.main || 0, photos: d.photos || [], createdAt: d.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString(), updatedBy: db.session };
+  }
+  function rcSave() {
+    const d = ui.rc; if (!d) return;
+    if (!d.routes.length) { d.err = 'Plan the route first.'; render(); return; }
+    if (!(d.title || '').trim()) { d.err = 'Give the recce a title.'; render(); return; }
+    const rec = rcRecord(d); const i = db.recces.findIndex((x) => x.id === rec.id);
+    if (i >= 0) { if (!canEditRecce(db.recces[i])) return; db.recces[i] = rec; } else db.recces.push(rec);
+    save(); ui.rc = { ...JSON.parse(JSON.stringify(rec)) }; d.err = ''; render(); toast('Recce saved');
+  }
+  function viewRecces() {
+    const list = reccesVisible().slice().sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return topbar('Route Recce', { left: ui.stack.length ? 'back' : 'menu' }) + `<div class="page"><div class="pad">
+      <button class="btn btn-gold btn-block" data-action="rc-new" style="margin-bottom:12px">${ic(I.plus, 18)}New route recce</button>
+      ${list.length ? `<div class="card">${list.map((r) => `<button class="item" data-action="rc-open" data-id="${r.id}"><div class="item-main"><div class="item-title">${esc(r.title || 'Route recce')}</div>
+        <div class="item-sub">${r.date ? esc(dmy(parseYmd(r.date))) + ' · ' : ''}${esc(siteById(r.siteId)?.name || 'No job')} · ${r.routes.length} route${r.routes.length === 1 ? '' : 's'} · by ${esc(staffById(r.staffId)?.name || 'Unknown')}</div></div><span class="chev">${ic(I.right, 22, 1.6)}</span></button>`).join('')}</div>`
+        : '<div class="empty">No recces yet. Plan one from a run-sheet movement or start a new one.</div>'}
+      <p class="small muted">Recces are shared with the team on that job and HQ.</p></div></div>`;
+  }
+  function rcPlaceField(end, label) {
+    const p = ui.rc[end]; const places = runPlaces();
+    return `<div class="field rc-place"><label>${label}</label><input class="input" data-rc-place="${end}" value="${esc(p.label || '')}" placeholder="Address, postcode or place" autocomplete="off" ${ui.rc.ro ? 'readonly' : ''}>
+      ${ui.rc.ro ? '' : `<div class="rc-place-btns"><button type="button" class="btn btn-ghost btn-sm" data-action="rc-here" data-end="${end}">📍 My location</button>
+      ${places.length ? `<select class="input rc-pick" data-rc-pick="${end}" aria-label="Pick a run-sheet address for ${label}"><option value="">Run sheet…</option>${places.map((x) => `<option value="${esc(x.addr)}">${esc(x.addr)}</option>`).join('')}</select>` : ''}</div>`}
+      ${p.found && p.lat != null ? `<div class="small muted">Found: ${esc(p.found)}</div>` : ''}</div>`;
+  }
+  function rcRouteHtml(r, i, d) {
+    const main = i === d.main; const ro = d.ro;
+    const svc = SVC_KINDS.map(([k, label]) => { const l = r.services.filter((p) => p.kind === k); return l.length ? `<div class="rc-svc"><b class="em-${k}">${esc(label)}</b>${l.map((p) => `<div class="rc-svc-item"><span>${esc(p.name)}</span><span class="small muted">at ${fmtKm(p.along)} · ${p.off < 50 ? 'on the route' : fmtKm(p.off) + ' off'}</span><span class="rc-svc-btns">${navTo(p)}</span></div>`).join('')}</div>` : ''; }).join('')
+      || (r.svc === 'ok' ? '<div class="small muted">No 24-hour A&amp;E, police or fire station on our list within 1 km of this route.</div>' : '');
+    const gap = rcSvcGap(r); const mid = r.line[Math.floor(r.line.length / 2)];
+    return `<section class="rc-route ${main ? 'main' : ''}"><div class="rc-route-head"><span class="rc-sw" style="background:${rcColor(d, i)}"></span>
+        <b>${rcName(i)}${main ? ' · main' : ' · alternate'}</b><span class="rc-dist">${fmtKm(r.distance)} · ${fmtMins(r.duration)}</span></div>
+      ${r.via ? `<div class="small muted">via ${esc(r.via)}</div>` : ''}
+      ${!main && !ro ? `<button class="btn btn-ghost btn-sm" data-action="rc-main" data-i="${i}">Make this the main route</button>` : ''}
+      <details ${main ? 'open' : ''}><summary>Emergency services within 1 km${r.svc === 'ok' ? ` (${r.services.length})` : ''}</summary>${gap ? `<div class="em-err">${esc(gap)}</div>` : ''}${svc}
+        ${gap && mid ? gButtons({ lat: mid[0], lng: mid[1] }) : ''}${r.svcDate ? `<div class="small muted">List dated ${svcDateText(r.svcDate)}. Check police opening hours.</div>` : ''}</details>
+      <details ${main ? 'open' : ''}><summary>Notes</summary>${RC_NOTES.map(([k, label]) => `<div class="field"><label>${label}</label><textarea class="input" rows="2" data-rc-note="${i}:${k}" ${ro ? 'readonly' : ''}>${esc((r.notes || {})[k] || '')}</textarea></div>`).join('')}</details>
+    </section>`;
+  }
+  function viewRecce() {
+    if (!ui.rc || ui.rc.id !== ui.params.id) { const r = db.recces.find((x) => x.id === ui.params.id); ui.rc = r ? JSON.parse(JSON.stringify(r)) : null; }
+    const d = ui.rc;
+    if (!d) return topbar('Route Recce', { left: 'back' }) + '<div class="page white"><div class="empty-state">This recce is no longer available.</div></div>';
+    const saved = db.recces.find((x) => x.id === d.id); d.ro = !!saved && !canEditRecce(saved);
+    const sites = me()?.isAdmin ? db.sites : db.sites.filter((x) => mySiteIds().includes(x.id) || x.id === d.siteId);
+    return topbar(saved ? 'Route Recce' : 'New Route Recce', { left: 'back' }) + `<div class="page white"><div class="pad rc">
+      <div class="field"><label>Title</label><input class="input" data-rc="title" value="${esc(d.title || '')}" placeholder="e.g. Hotel to venue" ${d.ro ? 'readonly' : ''}></div>
+      <div class="row"><div class="field"><label>Job / site</label><select class="input" data-rc="siteId" ${d.ro ? 'disabled' : ''}><option value="">— None —</option>${sites.map((x) => `<option value="${x.id}" ${x.id === d.siteId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Date</label><input class="input" type="date" data-rc="date" value="${esc(d.date || '')}" ${d.ro ? 'readonly' : ''}></div></div>
+      ${rcPlaceField('start', 'Start')}${rcPlaceField('end', 'Destination')}
+      ${d.ro ? '' : `<button class="btn btn-dark btn-block" data-action="rc-plan" ${d.busy ? 'disabled' : ''}>${d.routes.length ? 'Plan again' : 'Plan route'}</button>`}
+      ${d.busy ? `<div class="em-busy">${esc(d.busy)}</div>` : ''}${d.err ? `<div class="em-err" role="alert">${esc(d.err)}</div>` : ''}${d.svcErr ? `<div class="em-err">${esc(d.svcErr)}</div>` : ''}
+      ${d.routes.length ? `<div class="rc-map" id="rc-map" role="img" aria-label="Map of the planned routes"></div>
+        <div class="rc-legend small"><span><i style="background:${LM_GOLD}"></i>Main</span><span><i style="background:${LM_BLUE}"></i><i style="background:${LM_GREY}"></i>Alternates</span>${SVC_KINDS.map(([k, l, c]) => `<span><i class="dot" style="background:${c}"></i>${esc(SVC_NAME[k])}</span>`).join('')}</div>
+        ${d.routes.map((r, i) => rcRouteHtml(r, i, d)).join('')}` : ''}
+      <h3 class="rc-h">Photos</h3>
+      <div class="rc-photos">${(d.photos || []).map((ph) => `<figure><img src="${ph.data}" alt="Recce photo ${esc(fmtStamp(ph.t))}"><figcaption>${esc(fmtStamp(ph.t))}${ph.lat != null ? ` · ${ph.lat}, ${ph.lng} ±${ph.acc} m` : ' · no location'}</figcaption>${d.ro ? '' : `<button class="rc-ph-del" data-action="rc-photo-del" data-id="${ph.id}" aria-label="Remove photo">✕</button>`}</figure>`).join('') || '<div class="small muted">No photos yet.</div>'}</div>
+      ${d.ro || (d.photos || []).length >= RC_MAX_PHOTOS ? '' : `<label class="btn btn-ghost btn-block rc-add-photo">📷 Add photo<input type="file" accept="image/*" capture="environment" id="rc-photo" hidden></label><p class="small muted">Each photo is stamped with the time and GPS position.</p>`}
+      <div class="rc-actions">${d.ro ? '' : '<button class="btn btn-gold btn-block" data-action="rc-save">Save recce</button>'}
+        ${saved ? `<button class="btn btn-dark btn-block" data-action="rc-print" data-id="${d.id}">Print / save as PDF</button>` : ''}
+        ${saved && !d.ro ? `<button class="btn btn-ghost btn-block" data-action="rc-delete" data-id="${d.id}">Delete recce</button>` : ''}</div>
+      ${saved ? `<p class="small muted">Saved by ${esc(staffById(saved.staffId)?.name || 'Unknown')} · updated ${fmtStamp(saved.updatedAt)}. Shared with the team on this job and HQ.</p>` : ''}
+      <p class="small muted em-credit">${SVC_CREDIT} ${OSM_CREDIT} · routes © OSRM (free demo server, fair use)</p>
+    </div></div>`;
+  }
+  // VWG-branded print page (black/gold, logo, footer) for Save as PDF.
+  function viewReccePrint() {
+    const r = db.recces.find((x) => x.id === ui.params.id);
+    if (!r) return topbar('Route Recce', { left: 'back' }) + '<div class="page white"><div class="empty-state">This recce is no longer available.</div></div>';
+    const site = siteById(r.siteId); const main = r.routes[r.main || 0];
+    const svcTable = (rt) => (rcSvcGap(rt) ? `<p><b>${esc(rcSvcGap(rt))}</b></p>` : '') + (rt.services.length ? `<table class="pd-table"><thead><tr><th>Type</th><th>Name</th><th>Along route</th><th>Off route</th></tr></thead><tbody>${rt.services.map((p) => `<tr><td>${esc(SVC_NAME[p.kind])}</td><td>${esc(p.name)}${p.addr ? `<br><span class="muted">${esc(p.addr)}</span>` : ''}</td><td>${fmtKm(p.along)}</td><td>${p.off < 50 ? 'on route' : fmtKm(p.off)}</td></tr>`).join('')}</tbody></table>` : rt.svc === 'ok' ? '<p class="muted">None on our list within 1 km.</p>' : '');
+    return `<div class="no-print pd-bar"><button class="btn btn-ghost btn-sm" data-action="back">‹ Back</button><button class="btn btn-gold btn-sm" data-action="print">Print / Save as PDF</button></div>
+      <article class="print-doc">
+        <header class="pd-head">${logoImg(150)}<div><div class="pd-kicker">ROUTE RECCE</div><h1>${esc(r.title || 'Route recce')}</h1></div></header>
+        <table class="pd-meta"><tr><th>Job / site</th><td>${esc(site ? `${site.name} (${site.customer || ''})` : '—')}</td><th>Date</th><td>${r.date ? dmy(parseYmd(r.date)) : '—'}</td></tr>
+          <tr><th>Start</th><td>${esc(r.start.label)}</td><th>Destination</th><td>${esc(r.end.label)}</td></tr>
+          <tr><th>Prepared by</th><td>${esc(staffById(r.staffId)?.name || 'Unknown')}</td><th>Updated</th><td>${fmtStamp(r.updatedAt)}</td></tr></table>
+        <div class="rc-map pd-map" id="rc-map" data-print="1"></div>
+        ${main ? `<p class="pd-sum"><b>Main route:</b> ${rcName(r.main || 0)} · ${fmtKm(main.distance)} · ${fmtMins(main.duration)}${main.via ? ` · via ${esc(main.via)}` : ''}</p>` : ''}
+        ${r.routes.map((rt, i) => `<section class="pd-route"><h2><span class="rc-sw" style="background:${rcColor(r, i)}"></span>${rcName(i)}${i === (r.main || 0) ? ' (main)' : ' (alternate)'} · ${fmtKm(rt.distance)} · ${fmtMins(rt.duration)}${rt.via ? ` · via ${esc(rt.via)}` : ''}</h2>
+          <h3>Emergency services within 1 km</h3>${svcTable(rt)}
+          ${RC_NOTES.filter(([k]) => (rt.notes || {})[k]).map(([k, label]) => `<h3>${label}</h3><p class="pd-note">${esc(rt.notes[k])}</p>`).join('') || '<p class="muted">No notes.</p>'}</section>`).join('')}
+        ${(r.photos || []).length ? `<section class="pd-route"><h2>Photos</h2><div class="pd-photos">${r.photos.map((ph) => `<figure><img src="${ph.data}" alt=""><figcaption>${esc(fmtStamp(ph.t))}${ph.lat != null ? ` · ${ph.lat}, ${ph.lng} ±${ph.acc} m` : ''}</figcaption></figure>`).join('')}</div></section>` : ''}
+        <p class="pd-emerg">In an emergency call 999 (UK) / 112 (Europe). ${main?.svcDate ? `Emergency services list dated ${svcDateText(main.svcDate)}. ` : ''}Check details and police opening hours before relying on them.</p>
+        <p class="small muted">${SVC_CREDIT}</p>
+        <footer class="pd-foot"><span>© Van Wyngaardt Global · Confidential · Printed ${fmtStamp(new Date().toISOString())}</span><span>Map data © OpenStreetMap contributors · Routes © OSRM</span></footer>
+      </article>`;
+  }
+  // Recce map (Leaflet): main route gold, alternates blue / grey, services as coloured dots, start and end markers.
+  let rcMap = null;
+  async function mountRcMap() {
+    const el = document.getElementById('rc-map');
+    if (rcMap && (!el || !document.body.contains(rcMap.el) || rcMap.el !== el)) { try { rcMap.map.remove(); } catch (e) { /* gone */ } rcMap = null; }
+    if (!el || el.classList.contains('lm-ready')) return;
+    const d = ui.route === 'recce-print' ? db.recces.find((x) => x.id === ui.params.id) : ui.rc; if (!d || !d.routes.length) return;
+    let L; try { L = await loadLeaflet(); } catch (e) { el.classList.add('lm-failed'); el.innerHTML = '<span>Map not available offline.</span>'; return; }
+    if (!document.body.contains(el) || el.classList.contains('lm-ready')) return;
+    el.classList.add('lm-ready');
+    const print = !!el.dataset.print;
+    const map = L.map(el, { zoomControl: !print, attributionControl: true, dragging: !print, scrollWheelZoom: false, tap: false, zoomAnimation: !print, fadeAnimation: !print });
+    map.attributionControl.setPrefix(false); lmTiles(L).addTo(map);
+    const order = d.routes.map((_, i) => i).filter((i) => i !== (d.main || 0)).concat([d.main || 0]);
+    const all = [];
+    order.forEach((i) => {
+      const r = d.routes[i]; const main = i === (d.main || 0); const color = rcColor(d, i);
+      if (main) L.polyline(r.line, { color: '#0d0d0d', weight: 9, opacity: 0.55, interactive: false }).addTo(map);
+      L.polyline(r.line, { color, weight: main ? 6 : 4, opacity: main ? 1 : 0.8, dashArray: main ? null : '8 6', className: `rc-line rc-line-${main ? 'main' : 'alt'}`, interactive: false }).addTo(map);
+      all.push(...r.line);
+    });
+    (d.routes[d.main || 0].services || []).forEach((p) => {
+      L.circleMarker([p.lat, p.lng], { radius: 7, color: '#fff', weight: 2, fillColor: SVC_COLOR[p.kind], fillOpacity: 1, className: `rc-svc-dot rc-${p.kind}` }).bindTooltip(`${esc(SVC_NAME[p.kind])}: ${esc(p.name)}`).addTo(map);
+    });
+    const pin = (ll, txt, cls) => L.marker(ll, { icon: L.divIcon({ className: 'rc-pin-icon', html: `<div class="rc-pin ${cls}">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }), keyboard: false, interactive: false }).addTo(map);
+    if (d.start.lat != null) pin([d.start.lat, d.start.lng], 'A', 'start');
+    if (d.end.lat != null) pin([d.end.lat, d.end.lng], 'B', 'end');
+    map.fitBounds(all, { padding: [24, 24], animate: false });
+    rcMap = { el, map };
   }
 
   // ---------- Red dots: what needs this person's attention ----------
@@ -1335,6 +2023,7 @@
     if (!d) return;
     if (d.type === 'push') {
       if (d.kind === 'message' && viewingThread(d.thread)) return;
+      if (d.kind === 'sos') { if (CLOUD && cloud.sb) cloudPull().then(() => { sosCheck(); requestRender(); }).catch(() => sosCheck()); else sosCheck(); return; }
       alertTone(); toast(d.title || 'New alert'); if (d.tag === 'brief') loadLatestBrief();
     } else if (d.type === 'open' && d.url) openFromUrl(d.url);
   }
@@ -1350,6 +2039,7 @@
       render(); window.scrollTo(0, document.body.scrollHeight); return true;
     }
     if (open === 'briefs' && CLOUD && db.session) { ui.briefs = undefined; go('briefs'); return true; }
+    if (open === 'sos' && db.session) { closeSheet(); go(HQ ? 'hq-sos' : 'sos', {}, false); sosCheck(); return true; }
     return false;
   }
   window.vwgOnPushMessage = onPushMessage; // tests
@@ -1524,6 +2214,7 @@
     return sites.flatMap((site) => (site.movements || []).filter((m) => m.date === day).map((m) => ({ ...m, site })))
       .sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
   }
+  const legKey = (l) => l.id || [l.site.id, l.date, l.time || '', l.to || ''].join('|');
   function navLinks(place) {
     const q = encodeURIComponent(place);
     return `<div class="nav-btns">
@@ -1551,6 +2242,7 @@
             ${l.to ? `<div class="leg-to">${esc(l.to)}</div>` : ''}
             ${l.notes ? `<div class="leg-notes">${esc(l.notes)}</div>` : ''}
             ${l.to ? navLinks(l.to) : ''}
+            ${l.to ? (() => { const key = legKey(l); const rc = db.recces.find((r) => r.leg === key); return `<div class="leg-safety"><button class="btn btn-ghost btn-sm" data-action="em-for" data-q="${esc(l.to)}">🏥 A&amp;E / police near here</button>${rc ? `<button class="btn btn-ghost btn-sm" data-action="rc-open" data-id="${rc.id}">✓ Route recce</button>` : `<button class="btn btn-ghost btn-sm" data-action="rc-new" data-from="${esc(l.from || '')}" data-to="${esc(l.to)}" data-site="${esc(l.site.id)}" data-date="${esc(l.date || day)}" data-leg="${esc(key)}">Route recce</button>`}</div>`; })() : ''}
           </div></div>`).join('')
         : '<div class="empty">No movements planned for this day.</div>'}
     </div>`;
@@ -1578,7 +2270,8 @@
     if (error) { await sub.unsubscribe().catch(() => {}); throw new Error(error.message); }
   }
   // Everyone gets new-message alerts; managers also intel + onboarding (build 31).
-  const pushTopics = () => (me()?.isAdmin ? ['intel', 'brief', 'test', 'onboarding', 'message'] : ['brief', 'test', 'message']);
+  // SOS alarms for everyone (build 32).
+  const pushTopics = () => (me()?.isAdmin ? ['intel', 'brief', 'test', 'onboarding', 'message', 'sos'] : ['brief', 'test', 'message', 'sos']);
   // A device that already has alerts on gets the current topics (e.g. 'message' added in build 31) on sign-in.
   async function pushRefresh() {
     try {
@@ -1731,13 +2424,41 @@
       ${row('Email', 'email', u.email, `type="email" required autocapitalize="off"${CLOUD ? ' readonly title="Ask a manager to change your sign-in email"' : ''}`)}
       ${row('Mobile', 'phone', u.phone, 'type="tel" autocomplete="tel"')}
       ${row('Pin', 'pin', u.pin || '', 'inputmode="numeric" pattern="\\d{4}" maxlength="4"')}
-      ${link('mydocs', 'My Documents')}${link('compliance', 'My Compliance')}${link('companycompliance', 'Company Compliance')}
+      ${link('mydocs', 'My Documents')}${link('compliance', 'My Compliance')}${link('companycompliance', 'Company Compliance')}${link('privacy', 'Privacy')}
       ${CLOUD ? `<button type="button" class="pf-row" data-action="push-setup"><b>Phone alerts</b><span class="chev">${ic(I.right, 22, 1.6)}</span></button>` : ''}
       <div class="error" id="profile-error" style="padding:6px 12px 0"></div>
       <button class="btn btn-gold btn-block pf-save" type="submit">Save Changes</button>
       <button type="button" class="btn btn-block pf-logout" data-action="logout">Logout</button>
       <div style="border-top:1px solid #d4d7dc;margin:12px 10px 0;padding-top:14px;text-align:center"><button type="button" class="small muted" style="text-decoration:underline" data-action="change-pw">Change password</button></div>
     </form></div>`;
+  }
+
+  // Staff privacy notice (Profile › Privacy), same words as the onboarding PDF. Check with Jack before changing it.
+  // Retention is done by supabase/live_share_retention.sql: keep the two in step.
+  function viewPrivacy() {
+    return topbar('Privacy', { left: 'back' }) + `<div class="page white"><div class="pad privacy-notice">
+      <h2>Location, SOS and route recces</h2>
+      <p class="small muted">Staff privacy notice · December 2026</p>
+      <h3>Who we are</h3>
+      <p>Van Wyngaardt Global Ltd (controller), 309A High Road, Loughton IG10 1AH. Contact: <a class="link" href="mailto:info@vanwyngaardtglobal.com">info@vanwyngaardtglobal.com</a>.</p>
+      <h3>What we collect and when</h3>
+      <ul>
+        <li><b>While you are on shift:</b> while you are clocked in and the app is open, your position is saved every few minutes (sooner if you are on the move). Only you and managers can see it. It stops when you clock out.</li>
+        <li><b>Clocking in, clocking out and welfare checks:</b> your position is saved once each time, if your phone allows it. Only you and managers can see it. Managers are shown if a clock-in or clock-out was made away from the site, or without a location.</li>
+        <li><b>Live location sharing:</b> only while you choose to share (or until the share ends, you stop it, or you clock out). Your position, accuracy and a route line are shown to the people in that chat (your team on the job, or a manager).</li>
+        <li><b>SOS:</b> when you send an SOS, the app records the time, your position and your job/site, and automatically shares your live location for 60 minutes with managers and the team on that job, so they can reach you.</li>
+        <li><b>Route recces:</b> routes, notes and photos you add (photos are stamped with time and GPS position). Seen by the team on that job and HQ.</li>
+      </ul>
+      <h3>Why (lawful basis)</h3>
+      <p>To keep you and our clients safe and to run the assignment, which includes checking that clock-ins and clock-outs are made on site: legitimate interests (UK GDPR Art 6(1)(f)) and, in an emergency, protecting someone's vital interests (Art 6(1)(d)). We use your location only for these reasons. Apart from that clock-in and clock-out check, we do not use it to monitor performance.</p>
+      <h3>Who sees it</h3>
+      <p>VWG managers, the team on the same job where it says so above, and our service providers (Supabase, data stored in London; OpenStreetMap services, which receive the places and positions needed for maps, addresses and routes, but not your name). If you tap a button that opens Google Maps, Apple Maps or Waze, that app receives the place it is opening. We never sell your data.</p>
+      <h3>How long we keep it</h3>
+      <p>Positions saved while you are on shift are deleted 90 days after the shift. Live-share positions and route history are kept up to 90 days, then deleted, unless needed for an incident record. Positions saved with a clock-in, clock-out or welfare check stay with your timesheet and welfare records and are not deleted automatically. If a journey is written up as a route log for the assignment, that log is kept with the client file. Incident records, including any SOS, are kept for the assignment for 6 years, for insurance and legal claims. Recces are kept for the life of the client relationship plus 12 months.</p>
+      <h3>Your rights</h3>
+      <p>Access, correction, deletion (where we don't need it for an incident or legal claim), objection and complaint to the ICO (<a class="link" href="https://ico.org.uk" target="_blank" rel="noopener">ico.org.uk</a>). Contact <a class="link" href="mailto:info@vanwyngaardtglobal.com">info@vanwyngaardtglobal.com</a>.</p>
+      <p class="small muted">© Van Wyngaardt Global Ltd</p>
+    </div></div>`;
   }
 
   // My Documents: files the staff member keeps on record (ID, licence card, certificates).
@@ -2151,7 +2872,7 @@
     if (approval) e.approval = { ...approval, time: now };
     addOccurrence(`Clocked out · ${fmtDur(entryWorkedMs(e))} worked${approval ? ` · approved by ${approval.name}` : ''}`, 'clock', e.siteId);
     stopTracking();
-    myLiveShares().forEach((s) => stopLiveShare(s, 'clocked out')); syncLiveWatch();
+    myLiveShares().filter((s) => !s.sos).forEach((s) => stopLiveShare(s, 'clocked out')); syncLiveWatch(); // an SOS share keeps going
     save(); ui.drawer = false; render(); toast(`Clocked out · ${fmtDur(entryWorkedMs(e))} worked · location off`);
   }
   function sheetClockOut() {
@@ -2211,7 +2932,7 @@
     });
     return toCsv(rows);
   }
-  function resizePhoto(file, size = 256, square = true) {
+  function resizePhoto(file, size = 256, square = true, stamp = '') {
     return new Promise((resolve, reject) => {
       const img = new Image(); const url = URL.createObjectURL(file);
       img.onload = () => {
@@ -2225,7 +2946,11 @@
           c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
           ctx.drawImage(img, 0, 0, c.width, c.height);
         }
-        URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', 0.82));
+        if (stamp) { // time + GPS burned into the photo (recce photos)
+          const h = Math.max(22, Math.round(c.width / 36)); ctx.fillStyle = 'rgba(13,13,13,0.78)'; ctx.fillRect(0, c.height - h * 1.6, c.width, h * 1.6);
+          ctx.fillStyle = '#d9bf7a'; ctx.font = `600 ${h}px -apple-system, Segoe UI, Roboto, Arial, sans-serif`; ctx.textBaseline = 'middle'; ctx.fillText(stamp, h * 0.6, c.height - h * 0.8, c.width - h * 1.2);
+        }
+        URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', stamp ? 0.72 : 0.82));
       };
       img.onerror = reject; img.src = url;
     });
@@ -2237,7 +2962,7 @@
   // `records` table (see supabase/schema.sql), which also enforces who may change what.
   // The copy in localStorage keeps the app usable offline; unsent changes are retried.
   const SYNCED = ['staff', 'sites', 'shifts', 'entries', 'leave', 'incidents', 'occurrences', 'documents',
-    'docReads', 'messages', 'register', 'welfare', 'trainingDone', 'training', 'support', 'staffDocs', 'onboarding', 'receipts', 'positions', 'liveShares'];
+    'docReads', 'messages', 'register', 'welfare', 'trainingDone', 'training', 'support', 'staffDocs', 'onboarding', 'receipts', 'positions', 'liveShares', 'sosAlerts', 'recces'];
   const cloud = { sb: null, known: {}, pushTimer: null, pushing: null, renderWanted: false, channel: null };
   // Clock-ins, log entries and welfare checks made on this device are kept even if HQ changed the same record.
   const LOCAL_WINS = ['entries', 'occurrences', 'welfare'];
@@ -2322,6 +3047,21 @@
     });
     return { upserts, deletes };
   }
+  // Two people often touch an SOS within seconds (HQ acknowledges while the sender taps "I'm safe"). The usual rule
+  // "changed elsewhere, do it again" would lose one of them, so both are kept: every acknowledgement and log line,
+  // and whichever end came first. A resolved alert never reopens.
+  function mergeSos(server, mine) {
+    const acks = [...(server.acks || [])]; (mine.acks || []).forEach((k) => { if (!acks.some((x) => x.by === k.by)) acks.push(k); });
+    const log = [...(server.log || [])]; const same = (a, b) => a.by === b.by && a.ev === b.ev && (a.t === b.t || a.ev === 'acknowledged');
+    (mine.log || []).forEach((l) => { if (!log.some((x) => same(x, l)) && !(l.ev === 'resolved' && server.status === 'resolved')) log.push(l); });
+    log.sort((a, b) => a.t.localeCompare(b.t));
+    const out = { ...server, acks, log, liveShareId: server.liveShareId || mine.liveShareId || null };
+    if (server.status !== 'resolved') {
+      if (mine.status === 'resolved') Object.assign(out, { status: 'resolved', resolvedAt: mine.resolvedAt, resolvedBy: mine.resolvedBy, resolution: mine.resolution });
+      else out.status = acks.length ? 'acknowledged' : 'open';
+    }
+    return out;
+  }
   const cloudDirty = () => { const { upserts, deletes } = cloudChanges(); return upserts.length + deletes.length > 0; };
 
   function cloudSchedulePush() {
@@ -2330,6 +3070,7 @@
     cloud.pushTimer = setTimeout(cloudPush, 400);
   }
 
+  let sosSentRender = false;
   async function cloudPush() {
     if (!cloud.sb || !db.session) return;
     while (cloud.pushing) await cloud.pushing;
@@ -2338,15 +3079,19 @@
       if (!upserts.length && !deletes.length) return;
       const key = (r) => r.c + '/' + r.id; const rejected = new Set(); let message = '';
       // Never write over, or delete, a record somebody else has changed since this device last saw it.
-      const check = [...upserts.filter((u) => u.prev && !LOCAL_WINS.includes(u.c)), ...deletes]; const server = {};
+      const check = [...upserts.filter((u) => u.prev && !LOCAL_WINS.includes(u.c)), ...deletes]; const server = {}; const sosOnServer = {};
       for (let i = 0; i < check.length; i += 100) {
         const { data, error } = await cloud.sb.from('records').select('collection,id,data').in('id', check.slice(i, i + 100).map((r) => r.id));
         if (error) return; // try again later
-        data.forEach((r) => { server[r.collection + '/' + r.id] = rowHash(r.collection, r.data); });
+        data.forEach((r) => { server[r.collection + '/' + r.id] = rowHash(r.collection, r.data); if (r.collection === 'sosAlerts') sosOnServer[r.id] = r.data; });
       }
       check.forEach((r) => {
         const h = server[key(r)];
         if (h === r.prev || h === r.hash) return; // unchanged on the server, or already as wanted (incl. already deleted)
+        if (r.c === 'sosAlerts' && r.json && sosOnServer[r.id]) {
+          const i = db.sosAlerts.findIndex((x) => x.id === r.id); const m = mergeSos(sosOnServer[r.id], i >= 0 ? db.sosAlerts[i] : JSON.parse(r.json));
+          if (i >= 0) db.sosAlerts[i] = m; r.json = JSON.stringify(rowData(r.c, m)); r.hash = rowHash(r.c, m); return;
+        }
         rejected.add(key(r)); message = 'this was changed elsewhere. The latest version is now shown, please make your change again';
       });
       upserts = upserts.filter((r) => !rejected.has(key(r))); deletes = deletes.filter((r) => !rejected.has(key(r)));
@@ -2360,6 +3105,8 @@
         if (error) { if (isNetworkError(error)) { offline = true; break; } message = error.message; rows.forEach((r) => rejected.add(key(r))); continue; }
         db.sync.synced[c] = db.sync.synced[c] || {};
         rows.forEach((r) => { db.sync.synced[c][r.id] = r.hash; });
+        // My SOS reached the server: "Sending…" becomes "Sent".
+        if (c === 'sosAlerts' && rows.some((r) => db.sosAlerts.find((x) => x.id === r.id)?.staffId === db.session)) sosSentRender = true;
       }
       for (const d of offline ? [] : deletes) {
         const { error } = await cloud.sb.from('records').delete().match({ collection: d.c, id: d.id });
@@ -2370,13 +3117,15 @@
       localSave();
       if (rejected.size) {
         // Refused, or out of date: go back to the server's copy of those records only.
-        toast(`Not saved: ${message}`);
+        // No message for SOS records: the SOS screen shows its own state.
+        if ([...rejected].some((k) => !k.startsWith('sosAlerts/'))) toast(`Not saved: ${message}`);
         await cloudPull(rejected);
         render();
       }
     })();
     try { await cloud.pushing; } finally { cloud.pushing = null; }
-    flushMessageAlerts();
+    flushMessageAlerts(); sosPushTick();
+    if (sosSentRender) { sosSentRender = false; requestRender(); }
   }
 
   // Download everything, keeping changes made here that the server has not received yet.
@@ -2397,6 +3146,7 @@
         const mine = local.get(row.id); local.delete(row.id);
         if (gone[row.id] && gone[row.id] === h && !dropped(row.id)) { deleted[row.id] = h; return; }
         const changedHere = mine && rowHash(c, mine) !== prev[row.id];
+        if (c === 'sosAlerts' && changedHere && !dropped(row.id)) { out.push(mergeSos(row, mine)); return; }
         out.push(changedHere && !dropped(row.id) && (prev[row.id] === h || LOCAL_WINS.includes(c)) ? mine : row);
       });
       // Not on the server: keep it only if it was made here and never sent.
@@ -2436,6 +3186,7 @@
     localSave();
     if (c === 'liveShares') { syncLiveWatch(); if (p.eventType !== 'DELETE' && idx >= 0 && ui.route !== 'hq') { refreshLiveCards(); return; } }
     if (HQ && c === 'welfare') hqCheckAlerts();
+    if (c === 'sosAlerts' || c === 'liveShares') sosCheck(); // the alarm shows at once, even over an open form
     if (c === 'staff' && !me()?.active) { cloudSignOut('Your account has been deactivated.'); return; }
     requestRender();
   }
@@ -2554,15 +3305,15 @@
   // ---------- HQ desktop console (hq.html) ----------
   // Managers only. Uses the same data as the phones, and updates live in shared mode.
   const HQ_NAV = [
-    ['Monitor', [['hq', 'Live Overview', I.home], ['hq-requests', 'Requests', I.log], ['occurrence', 'Occurrence Log', I.clock], ['register', 'Sign On Register', I.qr]]],
+    ['Monitor', [['hq', 'Live Overview', I.home], ['hq-sos', 'SOS Alerts', I.shield], ['hq-requests', 'Requests', I.log], ['occurrence', 'Occurrence Log', I.clock], ['register', 'Sign On Register', I.qr]]],
     ['Operations', [['hq-roster', 'Roster', I.cal], ['hq-staff', 'Staff', I.user], ['hq-sites', 'Sites', I.shield], ['forms', 'Incident / Forms', I.log]]],
     ['Team', [['messages', 'Team Message', I.chat], ['docs', 'Document Library', I.log], ['training', 'Training', I.heart]]],
-    ['Intel', [['briefs', 'Intel Briefs', I.shield], ['runsheet', 'Run Sheets', I.cal]]],
+    ['Intel', [['briefs', 'Intel Briefs', I.shield], ['runsheet', 'Run Sheets', I.cal], ['recces', 'Route Recces', I.pin], ['emergency', 'Emergency Services', I.heart]]],
     ['Reports', [['hq-reports', 'Hours & Exports', I.download]]],
   ];
   // Detail pages light up their parent in the sidebar.
-  const HQ_PARENT = { doc: 'docs', module: 'training', thread: 'messages', pdf: 'briefs' };
-  const HQ_ROUTES = ['hq', 'hq-requests', 'hq-roster', 'hq-staff', 'hq-sites', 'hq-reports', 'occurrence', 'register', 'forms', 'messages', 'thread', 'docs', 'doc', 'training', 'module', 'briefs', 'runsheet', 'pdf'];
+  const HQ_PARENT = { doc: 'docs', module: 'training', thread: 'messages', pdf: 'briefs', recce: 'recces', 'recce-print': 'recces', sos: 'hq-sos' };
+  const HQ_ROUTES = ['hq', 'hq-requests', 'hq-roster', 'hq-staff', 'hq-sites', 'hq-reports', 'occurrence', 'register', 'forms', 'messages', 'thread', 'docs', 'doc', 'training', 'module', 'briefs', 'runsheet', 'pdf', 'hq-sos', 'sos', 'emergency', 'recces', 'recce', 'recce-print'];
   const hq = { alertsOn: false, seenHelp: null, refreshAt: 0 };
   const LATE_GRACE_MIN = 5;
   const shiftStart = (s) => { const d = parseYmd(s.date); const [h, m] = s.start.split(':').map(Number); d.setHours(h, m, 0, 0); return d; };
@@ -2585,14 +3336,14 @@
   function hqNav() {
     const active = HQ_PARENT[ui.route] || ui.route;
     const att = attention();
-    const badge = { hq: helpAlerts().length, 'hq-requests': pendingCount(), messages: att.messages, briefs: att.briefs,
+    const badge = { hq: helpAlerts().length, 'hq-sos': db.sosAlerts.filter(sosOpen).length, 'hq-requests': pendingCount(), messages: att.messages, briefs: att.briefs,
       'hq-staff': db.staff.filter((x) => x.onboarding && x.onboarding.status === 'submitted').length };
-    return HQ_NAV.map(([group, items]) => `<div class="hq-group">${group}</div>${items.map(([r, label, icon]) => `<button class="hq-link ${active === r ? 'on' : ''}" data-nav="${r}">${ic(icon, 18)}<span>${label}</span>${badge[r] ? `<em class="${r === 'hq' ? 'alert' : ''}">${badge[r]}</em>` : ''}</button>`).join('')}`).join('');
+    return HQ_NAV.map(([group, items]) => `<div class="hq-group">${group}</div>${items.map(([r, label, icon]) => `<button class="hq-link ${active === r ? 'on' : ''}" data-nav="${r}">${ic(icon, 18)}<span>${label}</span>${badge[r] ? `<em class="${r === 'hq' || r === 'hq-sos' ? 'alert' : ''}">${badge[r]}</em>` : ''}</button>`).join('')}`).join('');
   }
 
   function hqShell(content) {
     const u = me();
-    const title = { hq: 'Live Overview', 'hq-requests': 'Requests', 'hq-roster': 'Roster', 'hq-staff': 'Staff', 'hq-sites': 'Sites', 'hq-reports': 'Hours & Exports' }[ui.route];
+    const title = { hq: 'Live Overview', 'hq-sos': 'SOS Alerts', 'hq-requests': 'Requests', 'hq-roster': 'Roster', 'hq-staff': 'Staff', 'hq-sites': 'Sites', 'hq-reports': 'Hours & Exports' }[ui.route];
     const sync = !CLOUD ? ['demo', 'Demo data on this computer'] : !navigator.onLine ? ['off', 'Offline: showing the last saved copy'] : cloud.status === 'SUBSCRIBED' ? ['on', 'Live'] : ['wait', 'Connecting…'];
     return `<div class="hq">
       <aside class="hq-side">
@@ -2662,7 +3413,8 @@
     const noPos = db.sites.filter((x) => x.lat == null).length;
     const feed = db.occurrences.slice().sort((a, b) => b.time.localeCompare(a.time)).slice(0, 14).map((o) => { const s = staffById(o.staffId); const site = siteById(o.siteId); return `<li class="k-${o.kind}"><time>${fmtTime(new Date(o.time))}<span>${dmy(new Date(o.time)).slice(0, 5)}</span></time><div><b>${esc(o.text)}</b><span>${esc(s?.name || '')}${site ? ' · ' + esc(site.name) : ''}</span></div></li>`; }).join('');
 
-    return `${alerts ? `<div class="hq-alerts">${alerts}</div>` : ''}
+    const sosNow = db.sosAlerts.filter(sosOpen).sort(byNewest).map((a) => { const site = siteById(a.siteId); return `<div class="hq-alert hq-sos-alert" role="alert"><span class="hq-alert-icon">!</span><div><b>SOS – ${esc(sosName(a))}</b><span>${fmtStamp(a.createdAt)}${site ? ' · ' + esc(site.name) : ''} · ${(a.acks || []).length ? 'acknowledged' : 'NOT acknowledged'}</span></div>${sosAckedBy(a, db.session) ? '' : `<button class="btn btn-sm" data-action="sos-ack" data-id="${a.id}">Acknowledge</button>`}<button class="btn btn-sm" data-nav="hq-sos">Open</button></div>`; }).join('');
+    return `${sosNow || alerts ? `<div class="hq-alerts">${sosNow}${alerts}</div>` : ''}
       <div class="hq-kpis">
         ${kpi(t.live.length, 'On shift now')}
         ${kpi(t.rostered.length, 'Rostered today')}
@@ -2778,20 +3530,21 @@
     const app = $('#app'); const u = me();
     document.body.classList.add('hq-body');
     if (u && u.active && !u.isAdmin) { if (CLOUD) { cloudSignOut(HQ_ONLY); return; } db.session = null; save(); }
-    if (!u || !u.active || !u.isAdmin) { db.session = null; app.innerHTML = viewHqLogin(); bindLogin(); document.title = 'VWG HQ Console'; return; }
+    if (!u || !u.active || !u.isAdmin) { db.session = null; sosAlarmClose(); app.innerHTML = viewHqLogin(); bindLogin(); document.title = 'VWG HQ Console'; return; }
     if (!HQ_ROUTES.includes(ui.route)) ui.route = 'hq';
     const y = window.scrollY;
     const keepMaps = lmKeep();
-    app.innerHTML = hqShell((VIEWS[ui.route] || viewHq)());
+    app.innerHTML = hqShell(sosStrip() + (VIEWS[ui.route] || viewHq)());
     lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
+    mountRcMap(); sosCheck();
     window.scrollTo(0, y); // live refreshes keep your place; go() scrolls new pages to the top
     bindPage(); hqTooltips(); hqCheckAlerts(); syncLiveWatch();
-    const n = helpAlerts().length; document.title = `${n ? `(${n}) HELP · ` : ''}VWG HQ Console`;
+    const n = helpAlerts().length + db.sosAlerts.filter(sosOpen).length; document.title = `${n ? `(${n}) ${db.sosAlerts.some(sosOpen) ? 'SOS' : 'HELP'} · ` : ''}VWG HQ Console`;
     hq.refreshAt = Date.now() + 30000;
     ticker = setInterval(tick, 1000);
   }
 
-  const VIEWS = { hq: viewHq, 'hq-roster': viewHqRoster, 'hq-staff': viewHqStaff, 'hq-sites': viewHqSites, 'hq-requests': viewHqRequests, 'hq-reports': viewHqReports, home: viewHome, shifts: viewShifts, offered: viewOffered, shift: viewShift, occurrence: viewOccurrence, leave: viewLeave, forms: viewForms, docs: viewDocs, doc: viewDoc, messages: viewMessages, thread: viewThread, register: viewRegister, welfare: viewWelfare, support: viewSupport, profile: viewProfile, briefs: viewBriefs, runsheet: viewRunsheet, pdf: viewPdf, training: viewTraining, module: viewModule, mydocs: viewMyDocs, compliance: viewCompliance, companycompliance: viewCompanyCompliance, timesheet: viewTimesheet, admin: viewAdmin };
+  const VIEWS = { sos: viewSos, 'hq-sos': viewHqSos, emergency: viewEmergency, recces: viewRecces, recce: viewRecce, 'recce-print': viewReccePrint, hq: viewHq, 'hq-roster': viewHqRoster, 'hq-staff': viewHqStaff, 'hq-sites': viewHqSites, 'hq-requests': viewHqRequests, 'hq-reports': viewHqReports, home: viewHome, shifts: viewShifts, offered: viewOffered, shift: viewShift, occurrence: viewOccurrence, leave: viewLeave, forms: viewForms, docs: viewDocs, doc: viewDoc, messages: viewMessages, thread: viewThread, register: viewRegister, welfare: viewWelfare, support: viewSupport, profile: viewProfile, briefs: viewBriefs, runsheet: viewRunsheet, pdf: viewPdf, training: viewTraining, module: viewModule, mydocs: viewMyDocs, compliance: viewCompliance, companycompliance: viewCompanyCompliance, privacy: viewPrivacy, timesheet: viewTimesheet, admin: viewAdmin };
   function render() {
     clearInterval(ticker);
     attCache = null;
@@ -2799,7 +3552,7 @@
     const app = $('#app');
     if (!db.onboarded) { app.innerHTML = viewOnboarding(); bindSwipe(); return; }
     const u = me();
-    if (!u || !u.active) { db.session = null; app.innerHTML = viewLogin(); bindLogin(); return; }
+    if (!u || !u.active) { db.session = null; app.innerHTML = viewLogin(); bindLogin(); sosAlarmClose(); sosCdClose(); return; }
     if (needsOnboarding(u)) { app.innerHTML = viewStaffOnboarding(); return; }
     if (u.jobOnly && JOB_ONLY_HIDDEN.includes(ui.route)) ui.route = 'home';
     if (ui.route === 'admin' && !u.isAdmin) ui.route = 'home';
@@ -2809,11 +3562,15 @@
     if (ui.openParam === undefined) {
       const q = new URLSearchParams(location.search); ui.openParam = q.get('open') || '';
       if (ui.openParam === 'briefs' && CLOUD) { ui.route = 'briefs'; ui.briefs = undefined; history.replaceState(null, '', location.pathname); }
+      if (ui.openParam === 'sos') { ui.route = 'sos'; ui.stack = []; history.replaceState(null, '', location.pathname); }
       if (ui.openParam === 'thread' && q.get('id')) { ui.stack = [{ route: 'messages', params: {} }]; ui.route = 'thread'; ui.params = { id: q.get('id') }; history.replaceState(null, '', location.pathname); }
     }
     const keepMaps = lmKeep();
-    app.innerHTML = (VIEWS[ui.route] || viewHome)() + (ui.drawer ? drawer() : '');
+    const fab = !['sos', 'thread', 'recce-print'].includes(ui.route);
+    app.innerHTML = sosStrip() + (VIEWS[ui.route] || viewHome)() + (fab ? sosFabHtml() : '') + (ui.drawer ? drawer() : '');
+    document.body.classList.toggle('has-sos-fab', fab);
     lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
+    mountRcMap(); sosCheck();
     updateAppBadge(attention().total);
     setTimeout(updateDelivered, 0);
     if (openEntry(db.session)) startTracking(); else stopTracking();
@@ -2823,7 +3580,8 @@
     ticker = setInterval(tick, 1000);
   }
   function tick() {
-    if (Date.now() - liveRefreshAt > 5000) refreshLiveCards();
+    if (Date.now() - liveRefreshAt > 5000) { refreshLiveCards(); if (sosAlarmEl) sosCheck(); }
+    if (Date.now() - sosPushCheckAt > 5000) { sosPushCheckAt = Date.now(); sosPushTick(); }
     if (CLOUD && cloud.renderWanted && !$('#sheet-root').children.length && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) { cloud.renderWanted = false; render(); return; }
     const t = $('#live-time'); if (t) t.textContent = fmtTime(new Date());
     // HQ: refresh worked times, late lists and welfare timers every 30 seconds.
@@ -2874,6 +3632,8 @@
         const inp = $('#composer input'); if (inp) inp.focus();
       });
     }
+    const emf = $('#em-form');
+    if (emf) emf.addEventListener('submit', (ev) => { ev.preventDefault(); const q = emf.q.value.trim(); if (!q) { toast('Type an address or postcode'); return; } document.activeElement?.blur(); emSearch({ q }); });
     const pf = $('#profile-form');
     if (pf) pf.addEventListener('submit', (ev) => {
       ev.preventDefault(); const d = Object.fromEntries(new FormData(pf).entries()); const u = me(); const err = $('#profile-error');
@@ -2899,7 +3659,29 @@
     });
   }
 
+  // Recce editor fields: kept in the draft as they are typed (no redraw under the person typing).
+  document.addEventListener('input', (ev) => {
+    const el = ev.target; const d = ui.rc; if (!d || d.ro || !el.dataset) return;
+    if (el.dataset.rc) d[el.dataset.rc] = el.value;
+    else if (el.dataset.rcPlace) { const p = d[el.dataset.rcPlace]; p.label = el.value; p.dirty = true; p.found = ''; }
+    else if (el.dataset.rcNote) { const [i, k] = el.dataset.rcNote.split(':'); const r = d.routes[+i]; if (r) r.notes = { ...(r.notes || {}), [k]: el.value.slice(0, 2000) }; }
+  });
   document.addEventListener('change', async (ev) => {
+    if (ev.target.classList?.contains('em-pick') && ev.target.value) { const q = ev.target.value; ui.em = { q }; emSearch({ q }); return; }
+    if (ev.target.dataset?.rcPick && ev.target.value && ui.rc) { ui.rc[ev.target.dataset.rcPick] = { label: ev.target.value, lat: null, lng: null, dirty: true }; render(); return; }
+    if (ev.target.dataset?.rc && ui.rc && ev.target.tagName === 'SELECT') { ui.rc[ev.target.dataset.rc] = ev.target.value || null; return; }
+    if (ev.target.id === 'rc-photo' && ev.target.files?.[0] && ui.rc) {
+      const file = ev.target.files[0]; toast('Adding photo…');
+      try {
+        const g = await geoFix(10000); const t = new Date().toISOString();
+        const stamp = `VWG RECCE · ${fmtStamp(t)} · ${g ? `${g.lat}, ${g.lng} ±${g.acc} m` : 'no GPS'}`;
+        const data = await resizePhoto(file, 1280, false, stamp);
+        if (!ui.rc) return;
+        ui.rc.photos = [...(ui.rc.photos || []), { id: uid(), t, lat: g ? g.lat : null, lng: g ? g.lng : null, acc: g ? g.acc : null, data, by: db.session }].slice(0, RC_MAX_PHOTOS);
+        render(); toast('Photo added: save the recce to keep it');
+      } catch (e) { toast('Could not read that image'); }
+      return;
+    }
     const file = ev.target.files?.[0];
     if (ev.target.id === 'support-file' && file) {
       try { sendSupport('', await resizePhoto(file, 900, false)); } catch (e) { toast('Could not read that image'); }
@@ -2935,9 +3717,10 @@
   });
 
   document.addEventListener('click', async (ev) => {
+    if (Date.now() < holdSwallowUntil && ev.target.closest('[data-hold]')) { holdSwallowUntil = 0; return; } // the click that ends a hold
     const nav = ev.target.closest('[data-nav]');
     // Detail pages get a Back button; top-level pages reset history and show the menu button.
-    if (nav) { closeSheet(); go(nav.dataset.nav, { id: nav.dataset.id }, ['shift', 'doc', 'module', 'thread', 'mydocs', 'compliance', 'companycompliance', 'pdf'].includes(nav.dataset.nav)); return; }
+    if (nav) { closeSheet(); go(nav.dataset.nav, { id: nav.dataset.id }, ['shift', 'doc', 'module', 'thread', 'mydocs', 'compliance', 'companycompliance', 'privacy', 'pdf', 'recce'].includes(nav.dataset.nav)); return; }
     const ts = ev.target.closest('[data-ts]'); if (ts) { ui.tsRange = ts.dataset.ts; render(); return; }
     const at = ev.target.closest('[data-admin]'); if (at) { ui.adminTab = at.dataset.admin; render(); return; }
     const dt = ev.target.closest('[data-doctab]'); if (dt) { ui.docTab = dt.dataset.doctab; render(); return; }
@@ -3106,6 +3889,28 @@
       case 'onb-approve': { const t = staffById(id); if (!t || !me().isAdmin) break;
         t.onboarding = { ...(t.onboarding || {}), status: 'approved', approvedAt: new Date().toISOString(), approvedBy: db.session };
         save(); closeSheet(); render(); toast(`${t.name.split(' ')[0]} approved`); break; }
+      case 'sos-cancel': sosCdClose(); toast('SOS cancelled'); break;
+      case 'sos-ack': sosAck(id); break;
+      case 'sos-hide': sosHidden.add(id); sosCheck(); render(); break;
+      case 'sos-open': sosHidden.add(id); sosCheck(); go(HQ ? 'hq-sos' : 'sos', {}, false); break;
+      case 'sos-resolve': sheetSosResolve(id); break;
+      case 'em-here': ui.em = { q: '' }; emSearch({}); break;
+      case 'em-for': ui.em = { q: btn.dataset.q }; emSearch({ q: btn.dataset.q }); break;
+      case 'rc-new': ui.rc = rcNew({ from: btn.dataset.from, to: btn.dataset.to, siteId: btn.dataset.site, date: btn.dataset.date, leg: btn.dataset.leg }); go('recce', { id: ui.rc.id }); break;
+      case 'rc-open': ui.rc = null; go('recce', { id }); break;
+      case 'rc-plan': rcPlan(); break;
+      case 'rc-save': rcSave(); break;
+      case 'rc-main': if (ui.rc && !ui.rc.ro) { ui.rc.main = +btn.dataset.i; render(); } break;
+      case 'rc-here': {
+        const end = btn.dataset.end; if (!ui.rc) break; btn.textContent = 'finding you…';
+        const g = await geoFix(15000); if (!ui.rc) break;
+        if (!g) { toast('Could not get your location'); render(); break; }
+        ui.rc[end] = { label: `My location (${g.lat}, ${g.lng})`, lat: g.lat, lng: g.lng, found: `±${g.acc} m`, dirty: false }; render(); break;
+      }
+      case 'rc-photo-del': if (ui.rc && !ui.rc.ro) { ui.rc.photos = ui.rc.photos.filter((p) => p.id !== id); render(); toast('Photo removed: save the recce to keep the change'); } break;
+      case 'rc-print': go('recce-print', { id }); break;
+      case 'rc-delete': { const r = db.recces.find((x) => x.id === id); if (r && canEditRecce(r) && confirm('Delete this route recce?')) { db.recces = db.recces.filter((x) => x.id !== id); ui.rc = null; save(); back(); toast('Recce deleted'); } break; }
+      case 'print': window.print(); break;
       case 'push-setup': sheetPush().catch((e) => toast(e.message)); break;
       case 'push-on': try { btn.disabled = true; await pushOn(); toast('Alerts on. Sending a test…'); await pushTest(); closeSheet(); } catch (e) { toast(e.message); btn.disabled = false; } break;
       case 'push-test': try { const r = await pushTest(); toast(r && r.sent ? 'Test sent' : 'No device received it'); } catch (e) { toast(e.message); } break;

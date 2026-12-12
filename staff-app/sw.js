@@ -2,8 +2,8 @@
  * Proprietary and confidential. Licensed to Van Wyngaardt Global Ltd. See LICENSE.txt. */
 // Offline cache for the app shell. Only the app's own files and the Supabase
 // library are cached; database requests always go to the network.
-const CACHE = 'vwg-staff-v31';
-const ASSETS = ['./', './index.html', './hq.html', './styles.css', './config.js', './app.js', './logo.png', './icon-192.png', './apple-touch-icon.png', './favicon.png', './manifest.webmanifest', './hq.webmanifest', './forms/VWG-CON-02-Contractor-NDA.pdf', './vendor/leaflet/leaflet.js', './vendor/leaflet/leaflet.css'];
+const CACHE = 'vwg-staff-v32';
+const ASSETS = ['./', './index.html', './hq.html', './styles.css', './config.js', './app.js', './logo.png', './icon-192.png', './apple-touch-icon.png', './favicon.png', './manifest.webmanifest', './hq.webmanifest', './forms/VWG-CON-02-Contractor-NDA.pdf', './vendor/leaflet/leaflet.js', './vendor/leaflet/leaflet.css', './uk-services.json'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
@@ -44,11 +44,13 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { body: e.data && e.data.text() }; }
-  const important = /intel|onboarding/i.test(d.title || '') || d.tag === 'brief';
+  // SOS (build 32): stays on screen until tapped, long vibration, re-alerts each time (renotify).
+  const sos = d.kind === 'sos';
+  const important = sos || /intel|onboarding/i.test(d.title || '') || d.tag === 'brief';
   e.waitUntil(Promise.all([
     self.registration.showNotification(d.title || 'VWG', {
       body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, silent: false,
-      requireInteraction: important, vibrate: [250, 120, 250, 120, 400],
+      requireInteraction: important, vibrate: sos ? [800, 200, 800, 200, 800, 200, 800] : [250, 120, 250, 120, 400],
       icon: './icon-192.png', badge: './icon-192.png', data: { url: d.url || './index.html' },
     }),
     // home-screen icon badge (iOS 16.4+ web apps, Android Chrome)

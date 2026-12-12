@@ -99,6 +99,62 @@ only when a live-location map is on screen. Map tiles are the standard OpenStree
 and aren't stored by the offline cache. If use grows a lot, move to a paid tile provider to stay within the
 OpenStreetMap tile usage policy.
 
+### SOS alarms (build 32)
+
+**SOS.** A red **SOS** button floats on every staff screen (also in the message box, on the full-screen map and as
+a big button on **SOS & Emergency**). **Press and hold for 2 seconds** (a ring fills; a tap does nothing and says
+"hold"), then there are **5 seconds to Cancel**. Then the app:
+- saves an alert record (`sosAlerts`: who, when, position and accuracy, job/site, status open → acknowledged →
+  resolved, who acknowledged and when, resolution note, a log of every step);
+- starts a 60-minute live location share (the same machinery as *Live location in messages*) in the job's site
+  group, or a direct message with a manager when not on a job; it carries on after clock-out until the SOS ends;
+- sends a high-priority phone alarm (topic `sos` of `vwg-push`) to managers and the team on that job, repeated
+  every 60 s until somebody acknowledges it (up to an hour). The lock screen shows only "SOS – name"; the
+  location is only inside the app.
+
+People it's for get a full-screen red alarm with a repeating tone and vibration, the live map, **Acknowledge**,
+**Call <name>** (phone number from their profile) and **Call 999**. The sender sees "Sending…", then "SOS sent",
+then **"HQ has seen your SOS – <name> at HH:MM"**. The sender or a manager ends it with **I'm safe / Resolve**
+and a note; everything goes in the alert's log (and the occurrence log). The HQ console has **Monitor → SOS
+Alerts** (active alerts with map, acknowledge, resolve; last 30 days), a red banner and the alarm tone.
+
+Database setup: `supabase/sos_recce.sql` (then deploy `vwg-push`). **Privacy:** an SOS shares the sender's
+live location automatically for 60 minutes; the staff privacy notice says so.
+
+**Retention.** `supabase/live_share_retention.sql` adds the nightly job `vwg-location-purge`: live shares and the
+positions saved while clocked in are deleted 90 days after they end, with their saved history (see the notes in
+the file). Positions on clock-ins, clock-outs, welfare checks, SOS alerts and recce photos stay with those
+records. The staff privacy notice is in the app under **My Profile → Privacy**.
+
+### Emergency services finder and route recce (build 32)
+
+**SOS & Emergency → Nearest A&E, police & fire** (also a home tile, and a button on each run-sheet movement):
+999 / 112 at the top, then the 5 nearest 24-hour A&E departments, police stations and fire stations to your
+position, a typed address or a run-sheet address, with straight-line distance, an estimated drive time and
+**Navigate** (Google Maps / Apple Maps). The list works without signal once the app has been opened online (the
+drive time and typed addresses need a connection). Two buttons open a live Google Maps search for hospitals and
+police. **Outside the UK** the screen puts 112 first and gives only those buttons: it never says "none found". If
+the list can't be loaded it says so, and nothing is kept.
+
+**The list: `uk-services.json`** (the date is shown on screen). Built by `tools/build_uk_services.py` from official
+open data, about every 6 months: NHS England's Type 1 A&E list, Public Health Scotland, StatsWales and NI Direct for
+A&E; Ordnance Survey OpenMap Local for police and fire stations in Great Britain; data.police.uk for Northern
+Ireland police. Children-only departments and those that close at night are left out (reasons in the script). Most
+police stations have no opening hours in open data, so the app says to check. **Northern Ireland fire stations are
+not on the list** (no open data found); the app says so there.
+
+**Route Recce** (side menu, or **Route recce** on a run-sheet movement): pick the start and destination (run
+sheet, your location or a typed address), and the app draws the main route (gold) and up to 2 alternates
+(blue / grey) with distance and time, lists the A&E, police and fire stations within about 1 km of each route
+(with how far along the route), and takes notes per route (choke points, parking, drop-off / pick-up, safe
+havens) and photos (stamped with time and GPS). Saved recces are shared with the team on that job and HQ, and
+**Print / PDF** gives a VWG-branded page.
+
+**Fair use.** Two free public OpenStreetMap services are called straight from the phone, only when someone asks:
+the OSRM demo server (`router.project-osrm.org`) for routes and drive times, and Nominatim
+(`nominatim.openstreetmap.org`) for typed addresses, at most one request a second, addresses cached for 30 days.
+They have no guarantee of service. If use grows, move to a paid or self-hosted provider. In an emergency, call 999.
+
 ## Demo logins
 
 These work in demo mode only. The password for all demo accounts is `Password1`.
@@ -173,6 +229,10 @@ cd staff-app
 python3 -m http.server 8080
 # open http://localhost:8080
 ```
+
+Tests: `node --test supabase/functions/vwg-push/message_alert.test.mjs supabase/functions/vwg-push/sos_alert.test.mjs`
+(push rules), and `python tests/test_b32.py http://localhost:8080/ <screenshot folder>` (Playwright for Python;
+SOS, finder and recce in demo mode and against a mocked database, with OpenStreetMap services mocked).
 
 ## Phone alerts (managers)
 
