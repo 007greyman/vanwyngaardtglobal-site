@@ -1747,7 +1747,7 @@
   //     offline cache or a printout, and not sent to another service (so A&E / police are looked up around the
   //     straight line between the person's own two places, then matched to the route on the phone).
   //   * No navigation of our own: a list of turns that doesn't move, and a button that opens Google Maps or Waze.
-  // SOS, duress and live location don't use any of this.
+  // SOS and live location don't use any of this.
   const G_REFRESH = 3 * 60000; const G_MAX_AUTO = 10; // live times refresh every 3 min, 10 times, then wait for a tap
   const G_TERMS = 'https://maps.google.com/help/terms_maps/'; const G_PRIVACY = 'https://policies.google.com/privacy';
   const TYPICAL = 'typical time, no live traffic';

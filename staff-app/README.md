@@ -167,7 +167,7 @@ along the chosen route; **Waze** is there too. **Emergency Services** shows live
 A&E, police and fire stations.
 
 Without Google (not set up, refused, daily limit reached, no signal) both screens use the free routes as before,
-labelled **typical time, no live traffic**. SOS, duress and live location never use Google.
+labelled **typical time, no live traffic**. SOS and live location never use Google.
 
 **What is kept.** Nothing from Google is saved, printed or put in the offline cache (their terms don't allow it).
 A saved recce has the places, date, *Leave at*, photos, and for each route the name you typed, your notes and its
