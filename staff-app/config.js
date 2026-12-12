@@ -27,4 +27,10 @@ window.VWG_CONFIG = {
 
   // Phone alerts (Web Push): public VAPID key. Public by design; the private half is only in the database.
   pushPublicKey: 'BLB-YoyRRhF9LOiYrsLtuA_RBdPaORergSsKpvVZCw_Q3G1zRruBiZZQkMzJwlC20c_VvUTgxm8TLWf7dhbOixA',
+
+  // Live traffic routes (build 33). Empty = off: the app shows typical times on the OpenStreetMap map.
+  // A browser key for the Maps JavaScript API only. It is visible to anyone, so restrict it in Google Cloud to
+  // this website (https://007greyman.github.io/*) and to that one API. The Routes API key is a different key and
+  // never goes here: it is the secret GOOGLE_ROUTES_KEY of the vwg-routes Supabase function.
+  googleMapsKey: '',
 };

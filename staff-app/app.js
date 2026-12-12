@@ -25,11 +25,12 @@
     loginBackground: '',
     supabaseUrl: '',
     supabaseAnonKey: '',
+    googleMapsKey: '', // empty = no Google: typical times on the OpenStreetMap map (build 33)
   }, window.VWG_CONFIG || {}, { version: 'v1.2.0(3)' });
   const CLOUD = !!(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
   // Shown at the foot of the menu so anyone can tell which version their phone is running.
   const COPYRIGHT = '© 2026 Jack van Wyngaardt. All rights reserved. Licensed to Van Wyngaardt Global Ltd.';
-  const BUILD = 32;
+  const BUILD = 33;
   // hq.html sets VWG_HQ: the desktop console for managers. It keeps its own sign-in and
   // saved copy, so it never signs out or mixes with the staff app in the same browser.
   const HQ = !!window.VWG_HQ;
@@ -1689,8 +1690,9 @@
   const fmtMins = (s) => { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${pad(m % 60)} min`; };
   const fmtKm = (m) => (m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} km` : `${Math.round(m)} m`);
   // By name and full postcode where the list has one (it leads to the right entrance), else by position.
+  const navDest = (p) => (p.kind && /(^|\s)[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}$/.test(p.addr || '') && !/near /.test(p.addr) ? encodeURIComponent(`${p.name}, ${p.addr}`) : `${p.lat},${p.lng}`);
   const navTo = (p) => {
-    const to = p.kind && /(^|\s)[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}$/.test(p.addr || '') && !/near /.test(p.addr) ? encodeURIComponent(`${p.name}, ${p.addr}`) : `${p.lat},${p.lng}`;
+    const to = navDest(p);
     return `<a class="btn btn-gold btn-sm" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&amp;destination=${to}&amp;travelmode=driving">Navigate</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=${to}&amp;dirflg=d">Apple Maps</a>`;
   };
   // Google Maps search for what is open near a point (or near the phone): always offered, and the only list outside the UK.
@@ -1708,10 +1710,386 @@
     return out.sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  // ---------- Live routing with Google (build 33) ----------
+  // Live times, routes and turns come from the Google Routes API through our own vwg-routes function (which
+  // holds the key, checks the caller is staff and limits use); the map is the Maps JavaScript API. Rules we keep
+  // (Google Maps Platform Terms 3.2.3 + Routes API service terms 20, read 12 Dec 2026):
+  //   * Google's routes, times and turns are only shown with a Google map, never with the Leaflet / OSM one. Without
+  //     Google (not set up, refused, quota, no signal) the whole view falls back to OSRM + Leaflet, marked typical.
+  //   * They stay in memory (`gl`, `gem` below) while the screen is open: never in ui.rc, db, localStorage, the
+  //     offline cache or a printout, and not sent to another service (A&E, police and fire stations come from the
+  //     app's own list and are matched to the route on the phone).
+  //   * No navigation of our own: a list of turns that doesn't move, and a button that opens Google Maps or Waze.
+  // SOS and live location don't use any of this.
+  const G_REFRESH = 3 * 60000; const G_MAX_AUTO = 10; // live times refresh every 3 min, 10 times, then wait for a tap
+  const G_TERMS = 'https://maps.google.com/help/terms_maps/'; const G_PRIVACY = 'https://policies.google.com/privacy';
+  const TYPICAL = 'typical time, no live traffic';
+  const G_WHY = { quota: 'today’s live traffic allowance is used up', busy: 'too many live requests in the last minute', config: 'live traffic is not switched on', signin: 'sign in again for live traffic',
+    key: 'Google did not accept the map', map: 'the Google map could not load', none: 'Google found no driving route', google: 'Google did not answer', offline: 'no connection to the live traffic service' };
+  let gl = null;   // the live routes on screen (memory only)
+  let gem = null;  // live drive times in the emergency finder (memory only)
+  let gDead = ''; let gLibP = null; let gMap = null; let gSeq = 0;
+  const G_ON = () => !!CONFIG.googleMapsKey && !gDead && (CLOUD || !!window.VWG_TEST_ROUTES);
+  const fmtMi = (m) => { const mi = m / 1609.344; return mi < 0.19 ? `${Math.max(10, Math.round(m * 1.09361 / 10) * 10)} yd` : `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; };
+  const gCredit = () => `<span class="gl-by">Live times, routes and turns: <span class="gl-gm" translate="no">Google Maps</span> · <a class="link" href="${G_TERMS}" target="_blank" rel="noopener">Terms</a> · <a class="link" href="${G_PRIVACY}" target="_blank" rel="noopener">Privacy</a></span>`;
+  const gErr = (why) => Object.assign(new Error(G_WHY[why] || G_WHY.google), { why: G_WHY[why] ? why : 'google' });
+  async function gCall(body) {
+    if (navigator.onLine === false) throw gErr('offline');
+    let t; const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(gErr('google')), 20000); });
+    try {
+      const ask = window.VWG_TEST_ROUTES ? window.VWG_TEST_ROUTES(body) : cloud.sb.functions.invoke('vwg-routes', { body });
+      const { data, error } = await Promise.race([ask, timeout]);
+      if (!error) return data || {};
+      let why = error.name === 'FunctionsFetchError' ? 'offline' : 'google';
+      try { why = (await error.context.json()).reason || why; } catch (e) { /* no reason given */ }
+      throw gErr(why);
+    } catch (e) { throw e.why ? e : gErr('google'); } finally { clearTimeout(t); }
+  }
+  // Maps JavaScript API: loaded the first time a live route is planned. One map is made per visit and moved from
+  // screen draw to screen draw, because Google counts (and bills) every new map.
+  function gLib() {
+    if (window.google?.maps?.Map) return Promise.resolve();
+    if (!gLibP) {
+      window.gm_authFailure = () => gDie('key');
+      gLibP = new Promise((resolve, reject) => {
+        const js = document.createElement('script');
+        const bad = () => { gLibP = null; js.remove(); reject(gErr('map')); };
+        const t = setTimeout(bad, 15000);
+        window.vwgMapsReady = () => { clearTimeout(t); window.google.maps.importLibrary('maps').then(() => resolve(), bad); };
+        js.async = true; js.onerror = () => { clearTimeout(t); bad(); };
+        js.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(CONFIG.googleMapsKey)}&v=quarterly&loading=async&language=en-GB&region=GB&callback=vwgMapsReady`;
+        document.head.appendChild(js);
+      });
+    }
+    return gLibP;
+  }
+  // Google refused the key (wrong website, API off, billing): no live routes until the app is opened again.
+  function gDie(why) {
+    if (gDead) return;
+    gDead = why; const had = gFor(ui.rc) && ui.route === 'recce'; gClear(); gem = null;
+    if (had) { ui.rc.tried = true; rcPlan(); } else if (ui.route === 'recce' || ui.route === 'emergency') render();
+  }
+  function gLine(s) { // Google's encoded polyline -> [[lat, lng], ...]
+    const out = []; let i = 0; let la = 0; let ln = 0;
+    const next = () => { let b, sh = 0, r = 0; do { b = s.charCodeAt(i++) - 63; r |= (b & 31) << sh; sh += 5; } while (b >= 32); return r & 1 ? ~(r >> 1) : r >> 1; };
+    while (i < s.length) { la += next(); ln += next(); out.push([la / 1e5, ln / 1e5]); }
+    return out;
+  }
+  // "Leave at": the recce's date + time. No time, or a time that has passed, means leave now.
+  function gDepart(d) {
+    const today = ymd(new Date()); const day = d.date || today;
+    if (!d.dep) return { at: null, note: day > today ? `Times are for leaving now. Set “Leave at” to see the traffic expected on ${dmy(parseYmd(day))}.` : '' };
+    const t = new Date(`${day}T${d.dep}`);
+    if (Number.isNaN(t.getTime())) return { at: null, note: '' };
+    if (t.getTime() < Date.now() + 60000) return { at: null, note: `${d.dep} on ${dmy(parseYmd(day))} has already passed: showing times for leaving now.` };
+    return { at: t, note: '' };
+  }
+
+  // ----- Which notes belong to which route -----
+  // d.routes holds the person's own data per route ("slots": the name they typed, notes, route number); in the
+  // typical-time view also the OSRM route. Slot i belongs to the route shown i-th; slots after that have no route
+  // today. Google may list routes in another order next time and its road names may not be saved, so a reopened
+  // recce is matched on the name the person typed (looked for in today's roads and turns); without a clear match
+  // the old route number is used and the person is asked to check. Within one visit, routes are matched by road.
+  const rcHas = (s) => !!(s && ((s.name || '').trim() || Object.values(s.notes || {}).some((x) => (x || '').trim())));
+  const gFor = (d) => (gl && d && gl.id === d.id && gl.routes ? gl : null);
+  const rcShown = (d) => { const g = gFor(d); return g ? g.routes.length : d.routes.filter((r) => r.line).length; };
+  const rcMain = (d) => ((d.main || 0) < rcShown(d) ? d.main || 0 : 0);
+  const rcSlot = (s, n) => ({ n, name: (s && s.name) || '', notes: (s && s.notes) || {} });
+  function rcNameHit(name, r) {
+    const words = (name.toLowerCase().match(/[a-z0-9']+/g) || []).filter((w) => /^[abm]\d/.test(w) || (w.length > 3 && !/^(route|main|road|street|lane|alternate|alternative|north|south|east|west|quick|back|fast|slow|normal|usual|with|from|over|past|near|then)$/.test(w)));
+    const hay = new Set(`${r.label || ''} ${r.via || ''} ${(r.steps || []).map((s) => s.t).join(' ')}`.toLowerCase().match(/[a-z0-9']+/g) || []);
+    return words.length > 0 && words.every((w) => hay.has(w));
+  }
+  function rcSameRoad(a, b) {
+    const f = (x, y) => { let hit = 0; for (let i = 0; i < 24; i++) { const p = x[Math.round((x.length - 1) * i / 23)]; if (alongRoute(y, { lat: p[0], lng: p[1] }).off < 120) hit++; } return hit / 24; };
+    return a.length > 1 && b.length > 1 && f(a, b) >= 0.85 && f(b, a) >= 0.85;
+  }
+  // routes: today's, in the order the service gave. prev: the routes the slots belonged to on this screen, if any.
+  // Returns { routes, slots, main, check }: routes reordered so known ones keep their place.
+  function rcAssign(d, routes, prev) {
+    const slots = d.routes || []; const own = routes.map(() => -1); const free = (j) => own[j] < 0; const check = []; const guess = new Set();
+    const keep = slots.map((s, k) => rcHas(s) || (k === (d.main || 0) && (prev ? k < prev.length && k > 0 : (s.n || k + 1) > 1)));
+    if (prev) prev.forEach((p, k) => { if (!slots[k]) return; const j = routes.findIndex((r, x) => free(x) && rcSameRoad(p.line, r.line)); if (j >= 0) own[j] = k; });
+    else {
+      slots.forEach((s, k) => {
+        if (!(s.name || '').trim()) return;
+        const hits = routes.map((_, j) => j).filter((j) => rcNameHit(s.name, routes[j]));
+        if (hits.length === 1 && free(hits[0])) own[hits[0]] = k;
+      });
+    }
+    slots.forEach((s, k) => { if (!keep[k] || own.includes(k)) return; const j = (s.n || k + 1) - 1; if (j < routes.length && free(j)) { own[j] = k; guess.add(k); } });
+    const order = routes.map((_, j) => j);
+    if (prev) order.sort((a, b) => (own[a] < 0 ? 99 + a : own[a]) - (own[b] < 0 ? 99 + b : own[b]));
+    const out = order.map((j, i) => { const k = own[j]; if (guess.has(k)) check.push(i); return rcSlot(slots[k], i + 1); });
+    const lost = slots.map((_, k) => k).filter((k) => keep[k] && !own.includes(k));
+    let main = order.findIndex((j) => own[j] === (d.main || 0));
+    if (main < 0) { const l = lost.indexOf(d.main || 0); main = l >= 0 ? routes.length + l : 0; }
+    return { routes: order.map((j) => routes[j]), slots: [...out, ...lost.map((k) => rcSlot(slots[k], slots[k].n || k + 1))], main, check };
+  }
+  // Swap the notes (and "main") of two places, so a person can put them on the right route.
+  function rcMoveNotes(i, j) {
+    const d = ui.rc; if (!d || !d.routes[i] || !d.routes[j] || i === j) return;
+    const a = d.routes[i]; const b = d.routes[j]; const put = (s, from) => ({ ...s, name: from.name || '', notes: from.notes || {} });
+    d.routes[i] = put(a, b); d.routes[j] = put(b, a);
+    if (d.main === i) d.main = j; else if (d.main === j) d.main = i;
+    d.check = (d.check || []).filter((x) => x !== i && x !== j);
+    const n = rcShown(d); d.routes = d.routes.filter((s, k) => k < n || rcHas(s) || k === d.main);
+    render(); toast(`Notes moved to ${rcName(j)}`);
+  }
+
+  // ----- Planning and refreshing -----
+  // Gets today's routes for draft d. 'ok' = shown live; 'gone' = the person left; otherwise throws why.
+  async function gPlan(d, auto = false) {
+    const id = d.id; const seq = ++gSeq; const dep = gDepart(d); const from = `${d.start.lat},${d.start.lng}`; const to = `${d.end.lat},${d.end.lng}`;
+    const was = gFor(d); if (was) { was.loading = true; was.tryAt = Date.now(); gStatus(); }
+    try {
+      await gLib();
+      const r = await gCall({ op: 'routes', origin: { lat: d.start.lat, lng: d.start.lng }, destination: { lat: d.end.lat, lng: d.end.lng }, ...(dep.at ? { departAt: dep.at.toISOString() } : {}) });
+      const routes = (r.routes || []).map((x) => ({ ...x, line: gLine(x.line), services: [] })).filter((x) => x.line.length > 1);
+      if (!routes.length) throw gErr('none');
+      const cur = ui.rc; if (seq !== gSeq || !cur || cur.id !== id || ui.route !== 'recce' || gDead) return 'gone';
+      const next = { id, at: Date.now(), tryAt: Date.now(), dep: dep.at, note: dep.note, from, to, autos: auto && was ? was.autos : 0, raw: routes, svc: was ? was.svc : null };
+      if (was) was.loading = false;
+      if (auto && rcTyping()) { was.next = next; gStatus(); } else gApply(cur, next);
+      return 'ok';
+    } catch (e) {
+      if (was && gl === was) { was.loading = false; was.err = e.message; if (e.why === 'quota' || e.why === 'config') was.autos = G_MAX_AUTO; gStatus(); }
+      throw e;
+    }
+  }
+  const rcTyping = () => { const a = document.activeElement; return !!a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) && !!a.closest('.rc'); };
+  // Puts new routes on screen. A plain refresh (same roads, same order) only updates the numbers and the map.
+  function gApply(d, next) {
+    const was = gFor(d); const free = d.routes.filter((r) => r.line);
+    const prev = was ? was.routes : free.length && !d.moved ? free : null; // routes shown before: live ones, or the free ones
+    const a = rcAssign(d, next.raw, prev);
+    const plain = was && was.routes.length === a.routes.length && a.slots.length === d.routes.length && a.main === d.main && !a.check.length && !(d.check || []).length;
+    delete next.raw; next.routes = a.routes; next.ver = (was ? was.ver : 0) + 1; next.fit = !plain;
+    d.routes = a.slots; d.main = a.main; d.check = a.check; d.moved = false; d.liveErr = ''; d.busy = ''; gl = next;
+    if (next.svc) gServices();
+    if (plain) gPatch(d); else render();
+  }
+  async function gRefresh(auto = false) {
+    const g = gl; const d = ui.rc; if (!g || !d || g.loading) return;
+    if (auto) g.autos++; else { g.autos = 0; g.paused = false; }
+    g.err = ''; try { await gPlan(d, auto); } catch (e) { if (!auto) toast(`Could not update: ${e.message}`); }
+  }
+  // Once a second while the app is on screen: is a refresh due? Never when hidden, during an SOS alarm or past the cap.
+  function gTick() {
+    if (gem && ui.route !== 'emergency') gem = null;
+    if (gem && gem.at && !!gem.old !== emOld() && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName)) { gem.old = emOld(); render(); return; }
+    if (!gl) return;
+    if (ui.route !== 'recce' || ui.rc?.id !== gl.id) { gClear(); return; }
+    if (document.hidden) return;
+    if (gl.old !== gStale()) { gl.old = gStale(); gStatus(); }
+    if (gl.loading || sosAlarmEl) return;
+    if (gl.next) { if (!rcTyping()) { const n = gl.next; gl.next = null; gApply(ui.rc, n); } return; }
+    if (Date.now() - gl.tryAt < G_REFRESH) return;
+    if (gl.dep && Date.now() < gl.dep.getTime()) return; // planned for later: the forecast doesn't need refreshing
+    if (gl.autos >= G_MAX_AUTO) { if (!gl.paused) { gl.paused = true; gStatus(); } return; }
+    gRefresh(true);
+  }
+  function gClear() {
+    gl = null; gSeq++; gMeStop();
+    if (gMap) { gMap.items.forEach((x) => x.setMap(null)); gMap.items = []; gMap.ver = 0; gMap.el.remove(); }
+    if (ui.rc) ui.rc.tried = false;
+  }
+  // After each screen draw. Opening a recce works its routes out again: Google's are never saved.
+  function rcEnter() {
+    if (gl && (ui.route !== 'recce' || ui.rc?.id !== gl.id)) gClear();
+    const d = ui.rc; if (ui.route !== 'recce' || !d) return;
+    if (gFor(d)) { gMount(); return; }
+    if (d.busy || d.tried || !d.routes.length || d.start.lat == null || d.end.lat == null || d.start.dirty || d.end.dirty) return;
+    if (!G_ON() && d.routes.some((r) => r.line)) return;
+    d.tried = true; setTimeout(() => { if (ui.rc === d && ui.route === 'recce') rcPlan(true); }, 0);
+  }
+  // A&E, police and fire near the routes, from the same list as the typical-time view, matched here on the phone.
+  async function gFindServices(d) {
+    const data = await svcData();
+    const cur = ui.rc; if (cur && cur.id === d.id && gFor(cur)) { gl.svc = data; gServices(); }
+  }
+  const gServices = () => gl.routes.forEach((r) => rcMatch(gl.svc, r, simplifyLine(r.line, 400)));
+  // Up to 3 points (the limit for Google Maps links on phones) that hold Google Maps to the chosen route: in the
+  // middle of its longer stretches, where it is furthest from the other routes.
+  function gVia(r, others) {
+    const len = r.steps.reduce((a, s) => a + s.m, 0) || 1; let run = 0; const at = [];
+    r.steps.forEach((s) => { if (s.m > len * 0.04) at.push((run + s.m / 2) / len); run += s.m; });
+    [0.25, 0.5, 0.75].forEach((f) => at.push(f));
+    const cum = [0]; for (let i = 1; i < r.line.length; i++) cum.push(cum[i - 1] + distanceM({ lat: r.line[i - 1][0], lng: r.line[i - 1][1] }, { lat: r.line[i][0], lng: r.line[i][1] }));
+    const point = (f) => { const t = f * cum[cum.length - 1]; const i = Math.max(1, cum.findIndex((c) => c >= t)); const k = (t - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1); const A = r.line[i - 1]; const B = r.line[i]; return { f, lat: A[0] + (B[0] - A[0]) * k, lng: A[1] + (B[1] - A[1]) * k }; };
+    const c = at.filter((f) => f > 0.08 && f < 0.92).map(point).map((p) => ({ ...p, apart: others.length ? Math.min(...others.map((o) => alongRoute(o.line, p).off)) : 1000 - Math.abs(p.f - 0.5) }));
+    const pick = []; c.sort((a, b) => b.apart - a.apart).forEach((p) => { if (pick.length < 3 && (p.apart > 60 || !pick.length) && pick.every((q) => Math.abs(q.f - p.f) >= 0.15)) pick.push(p); });
+    return pick.sort((a, b) => a.f - b.f);
+  }
+  const gNavUrl = (i) => {
+    const via = gVia(gl.routes[i], gl.routes.filter((_, j) => j !== i));
+    return `https://www.google.com/maps/dir/?api=1&destination=${gl.to}&travelmode=driving${via.length ? `&waypoints=${via.map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('%7C')}` : ''}`;
+  };
+  const wazeUrl = (ll) => `https://waze.com/ul?ll=${ll}&navigate=yes`;
+  const navToLive = (p) => `<a class="btn btn-gold btn-sm" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&amp;destination=${navDest(p)}&amp;travelmode=driving">Navigate</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(wazeUrl(`${p.lat},${p.lng}`))}">Waze</a>`;
+
+  // ----- Live view -----
+  const gStale = () => Date.now() - gl.at > 2 * G_REFRESH && !gl.dep;
+  function gStatusHtml() {
+    const g = gl; const when = fmtTime(new Date(g.at));
+    const what = g.dep ? `Traffic expected for leaving ${esc(dmy(g.dep))} at ${fmtTime(g.dep)}` : gStale() ? `Not live now: times from ${when}` : '<i class="gl-dot" aria-hidden="true"></i>Live traffic';
+    const extra = g.next ? 'New times are ready: finish typing to see them.' : g.err ? `Could not update: ${esc(g.err)}. Times are from ${when}.` : g.paused ? 'Automatic updates have paused. Tap Refresh to go on.' : '';
+    return `<div class="gl-bar-main"><b>${what}</b><span class="small">updated ${when}${g.dep ? '' : ' · refreshes every 3 min'}</span></div><button class="btn btn-ghost btn-sm" data-action="gl-refresh" ${g.loading ? 'disabled' : ''}>${g.loading ? 'Updating…' : '↻ Refresh'}</button>
+      ${extra ? `<div class="gl-bar-note small">${extra}</div>` : ''}${g.note ? `<div class="gl-bar-note small">${esc(g.note)}</div>` : ''}`;
+  }
+  function gStatus() {
+    const el = document.getElementById('gl-bar'); if (!el || !gl) return;
+    el.innerHTML = gStatusHtml(); el.classList.toggle('old', gStale());
+    document.querySelectorAll('.gl-chip.live').forEach((c) => { c.textContent = gStale() ? `At ${fmtTime(new Date(gl.at))}` : 'Live'; c.classList.toggle('plan', gStale()); });
+  }
+  function gTimesHtml(r) {
+    const g = gl; const delay = r.typ == null ? 0 : r.s - r.typ; const eta = new Date((g.dep ? g.dep.getTime() : g.at) + r.s * 1000); const late = delay >= 60; const old = gStale();
+    return `<div class="gl-now"><b>${fmtMins(r.s)}</b><span class="gl-chip ${g.dep ? 'plan' : `live${old ? ' plan' : ''}`}">${g.dep ? 'Expected' : old ? `At ${fmtTime(new Date(g.at))}` : 'Live'}</span><span class="gl-eta">arrive <b>${fmtTime(eta)}</b></span></div>
+      <div class="small">${r.typ == null ? '' : `Typical ${fmtMins(r.typ)} · <span class="${late ? 'gl-late' : 'gl-ok'}">${late ? `${fmtMins(delay)} delay` : 'no delay'}</span>`}</div>
+      ${(r.warnings || []).map((w) => `<div class="small gl-warn">⚠ ${esc(w)}</div>`).join('')}`;
+  }
+  const gTurnsHtml = (r) => `<ol class="gl-turns">${r.steps.map((s) => { const [a, ...b] = s.t.split('\n'); return `<li><span class="gl-turn">${esc(a)}${b.length ? `<span class="small muted">${esc(b.join(' · '))}</span>` : ''}</span><span class="gl-d">${fmtMi(s.m)}</span></li>`; }).join('')}</ol>`;
+  function rcSvcHtml(r, live) {
+    const dist = live ? fmtMi : fmtKm; const nav = live ? navToLive : navTo; const gap = rcSvcGap(r); const mid = r.line[Math.floor(r.line.length / 2)];
+    const list = SVC_KINDS.map(([k, label]) => { const l = r.services.filter((p) => p.kind === k); return l.length ? `<div class="rc-svc"><b class="em-${k}">${esc(label)}</b>${l.map((p) => `<div class="rc-svc-item"><span>${esc(p.name)}</span><span class="small muted">at ${dist(p.along)} · ${p.off < 50 ? 'on the route' : dist(p.off) + ' off'}</span><span class="rc-svc-btns">${nav(p)}</span></div>`).join('')}</div>` : ''; }).join('')
+      || (r.svc === 'ok' ? `<div class="small muted">No 24-hour A&amp;E, police or fire station on our list within ${live ? '0.6 mi' : '1 km'} of this route.</div>` : '');
+    return `${gap ? `<div class="em-err">${esc(gap)}</div>` : ''}${list}${gap && mid ? gButtons({ lat: mid[0], lng: mid[1] }) : ''}${r.svcDate ? `<div class="small muted">List dated ${svcDateText(r.svcDate)}. Check police opening hours.</div>` : ''}`;
+  }
+  const gSvcBody = (d, r) => (gl.svc || d.svcErr ? rcSvcHtml(r, true) : '<div class="small muted">Looking…</div>');
+  const gSvcCount = (r) => (gl.svc && r.svc === 'ok' ? String(r.services.length) : '–');
+  const rcNotesHtml = (s, i, d, main) => `<details ${main || (d.check || []).includes(i) ? 'open' : ''}><summary>Notes</summary>${RC_NOTES.map(([k, label]) => `<div class="field"><label>${label}</label><textarea class="input" rows="2" data-rc-note="${i}:${k}" ${d.ro ? 'readonly' : ''}>${esc((s.notes || {})[k] || '')}</textarea></div>`).join('')}</details>`;
+  const rcOwnName = (s, i, d) => (d.ro ? (s.name ? `<div class="small rc-own">Named “<b>${esc(s.name)}</b>”</div>` : '') : `<div class="field rc-own"><label>Your name for this route</label><input class="input" data-rc-name="${i}" maxlength="60" value="${esc(s.name || '')}" placeholder="Best: its main road, e.g. High Street" autocomplete="off"></div>`);
+  function rcCheckHtml(s, i, d) {
+    if (!(d.check || []).includes(i)) return '';
+    const others = d.routes.slice(0, rcShown(d)).map((_, j) => j).filter((j) => j !== i);
+    return `<div class="gl-check" role="note"><b>${rcHas(s) ? 'Check: do these notes belong to this road?' : 'Check: is this still your main route?'}</b><div class="small">The routes were worked out again and may be in a different order from when ${s.name ? `“${esc(s.name)}” was saved, and that name was not found in one route only` : 'these notes were saved'}.</div>
+      <button class="btn btn-gold btn-sm" data-action="rc-check-ok" data-i="${i}">Yes, keep here</button>${others.map((j) => `<button class="btn btn-ghost btn-sm" data-action="rc-move" data-i="${i}" data-j="${j}">Move to ${rcName(j)}</button>`).join('')}</div>`;
+  }
+  function rcLostHtml(d) {
+    const n = rcShown(d); const lost = d.routes.map((s, k) => [s, k]).slice(n); if (!n || !lost.length) return '';
+    return `<section class="rc-route gl-lost"><b>Saved for a route that isn’t offered now</b>${lost.map(([s, k]) => `<div class="gl-lost-item">${s.name ? `<b>${esc(s.name)}</b> ` : ''}${k === d.main ? '<span class="small">(was the main route)</span>' : ''}
+      ${RC_NOTES.filter(([x]) => (s.notes || {})[x]).map(([x, label]) => `<div class="small"><b>${label}:</b> ${esc(s.notes[x])}</div>`).join('')}
+      <div class="rc-svc-btns">${d.routes.slice(0, n).map((_, j) => `<button class="btn btn-ghost btn-sm" data-action="rc-move" data-i="${k}" data-j="${j}">Put on ${rcName(j)}</button>`).join('')}</div></div>`).join('')}</section>`;
+  }
+  function gRouteHtml(i, d) {
+    const r = gl.routes[i]; const s = d.routes[i]; const main = i === rcMain(d);
+    return `<section class="rc-route ${main ? 'main' : ''}"><div class="rc-route-head"><span class="rc-sw" style="background:${rcColor(d, i)}"></span>
+        <b>${rcName(i)}${main ? ' · main' : ' · alternate'}</b><span class="rc-dist" data-gl-dist="${i}">${fmtMi(r.m)}</span></div>
+      <div class="small muted" data-gl-via="${i}">${r.label ? `via ${esc(r.label)}` : ''}</div>
+      <div class="gl-times" data-gl-times="${i}">${gTimesHtml(r)}</div>
+      ${rcCheckHtml(s, i, d)}
+      <div class="gl-nav"><a class="btn btn-gold btn-sm" data-gl-nav="${i}" target="_blank" rel="noopener" href="${esc(gNavUrl(i))}">Navigate</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="${esc(wazeUrl(gl.to))}">Waze</a>${!main ? `<button class="btn btn-ghost btn-sm" data-action="rc-main" data-i="${i}">Make main</button>` : ''}</div>
+      <details><summary>Turns (<span data-gl-n="${i}">${r.steps.length}</span>)</summary><div data-gl-turns="${i}">${gTurnsHtml(r)}</div></details>
+      <details ${main ? 'open' : ''}><summary>Emergency services near this route (<span data-gl-sn="${i}">${gSvcCount(r)}</span>)</summary><div data-gl-svc="${i}">${gSvcBody(d, r)}</div></details>
+      ${rcOwnName(s, i, d)}${rcNotesHtml(s, i, d, main)}</section>`;
+  }
+  function gViewHtml(d) {
+    const on = !!gMap?.trafficOn; const me1 = gMap?.watch != null;
+    return `<div class="gl-bar ${gStale() ? 'old' : ''}" id="gl-bar" role="status">${gStatusHtml()}</div>
+      <div class="rc-map" id="rc-gmap" role="region" aria-label="Google map of the planned routes"></div>
+      <div class="gl-tools"><button class="btn btn-ghost btn-sm" data-action="gl-traffic" aria-pressed="${on}">Traffic ${on ? 'on' : 'off'}</button><button class="btn btn-ghost btn-sm" data-action="gl-me" aria-pressed="${me1}">My position ${me1 ? 'on' : 'off'}</button></div>
+      <div class="rc-legend small"><span><i style="background:${LM_GOLD}"></i>Main</span><span><i style="background:${LM_BLUE}"></i><i style="background:${LM_GREY}"></i>Alternates</span>${SVC_KINDS.map(([k, , c]) => `<span><i class="dot" style="background:${c}"></i>${esc(SVC_NAME[k])}</span>`).join('')}</div>
+      <p class="small muted gl-foot">“Navigate” opens Google Maps with a few points along the route, shown there as stops, to keep it on these roads. Waze picks its own route. Plan before you set off; don’t use this page while driving.</p>
+      ${gl.routes.map((_, i) => gRouteHtml(i, d)).join('')}${rcLostHtml(d)}`;
+  }
+  // Update times, turns and lines in place (no redraw under somebody reading or typing).
+  function gPatch(d) {
+    if (!document.getElementById('gl-bar')) { render(); return; }
+    const set = (attr, i, html) => { const el = document.querySelector(`[data-gl-${attr}="${i}"]`); if (el) el.innerHTML = html; };
+    gl.routes.forEach((r, i) => {
+      set('times', i, gTimesHtml(r)); set('dist', i, fmtMi(r.m)); set('via', i, r.label ? `via ${esc(r.label)}` : ''); set('n', i, String(r.steps.length)); set('turns', i, gTurnsHtml(r)); set('sn', i, gSvcCount(r)); set('svc', i, gSvcBody(d, r));
+      const a = document.querySelector(`[data-gl-nav="${i}"]`); if (a) a.href = gNavUrl(i);
+    });
+    gStatus(); gMount();
+  }
+
+  // ----- Google map: main route gold on a dark edge, alternates blue / grey, services, start / end, own position -----
+  let GPin = null;
+  function gPinClass() {
+    if (!GPin) {
+      GPin = class extends window.google.maps.OverlayView {
+        constructor(ll, cls, html, title) { super(); this.ll = ll; this.div = document.createElement('div'); this.div.className = 'gl-pin ' + cls; this.div.innerHTML = html; if (title) this.div.title = title; }
+        onAdd() { this.getPanes().overlayMouseTarget.appendChild(this.div); }
+        draw() { const p = this.getProjection()?.fromLatLngToDivPixel(new window.google.maps.LatLng(this.ll[0], this.ll[1])); if (p) { this.div.style.left = p.x + 'px'; this.div.style.top = p.y + 'px'; } }
+        onRemove() { this.div.remove(); }
+        move(ll) { this.ll = ll; this.draw(); }
+      };
+    }
+    return GPin;
+  }
+  function gMount() {
+    const ph = document.getElementById('rc-gmap'); const d = ui.rc; const g = gFor(d); if (!ph || !g || !window.google?.maps?.Map) return;
+    const M = window.google.maps;
+    if (!gMap) {
+      const el = document.createElement('div'); el.className = 'gl-map'; ph.appendChild(el);
+      gMap = { el, items: [], ver: 0, main: -1, trafficOn: false, watch: null, me: null,
+        map: new M.Map(el, { center: { lat: d.start.lat, lng: d.start.lng }, zoom: 12, gestureHandling: 'cooperative', mapTypeControl: false, streetViewControl: false, fullscreenControl: false, clickableIcons: false }) };
+    } else if (gMap.el.parentNode !== ph) ph.appendChild(gMap.el);
+    const main = rcMain(d); const n = g.routes[main].services.length;
+    if (gMap.ver === g.ver && gMap.id === g.id && gMap.main === main && gMap.n === n) return;
+    const fit = g.fit || gMap.id !== g.id; g.fit = false; Object.assign(gMap, { ver: g.ver, id: g.id, main, n });
+    gMap.items.forEach((x) => x.setMap(null)); gMap.items = [];
+    const add = (x) => { x.setMap(gMap.map); gMap.items.push(x); }; const Pin = gPinClass(); const box = new M.LatLngBounds();
+    g.routes.map((_, i) => i).filter((i) => i !== main).concat([main]).forEach((i) => {
+      const path = g.routes[i].line.map(([lat, lng]) => { box.extend({ lat, lng }); return { lat, lng }; }); const top = i === main;
+      if (top) add(new M.Polyline({ path, strokeColor: '#0d0d0d', strokeWeight: 9, strokeOpacity: 0.6, clickable: false, zIndex: 3 }));
+      add(new M.Polyline({ path, strokeColor: rcColor(d, i), strokeWeight: top ? 6 : 5, strokeOpacity: top ? 1 : 0.85, clickable: false, zIndex: top ? 4 : 2 }));
+    });
+    g.routes[main].services.forEach((p) => add(new Pin([p.lat, p.lng], 'gl-svc', `<i style="background:${SVC_COLOR[p.kind]}"></i>`, `${SVC_NAME[p.kind]}: ${p.name}`)));
+    add(new Pin([d.start.lat, d.start.lng], '', '<div class="rc-pin start">A</div>', 'Start')); add(new Pin([d.end.lat, d.end.lng], '', '<div class="rc-pin end">B</div>', 'Destination'));
+    if (fit) gMap.map.fitBounds(box, 28);
+  }
+  function gTraffic() {
+    if (!gMap) return; gMap.trafficOn = !gMap.trafficOn;
+    if (!gMap.traffic) gMap.traffic = new window.google.maps.TrafficLayer();
+    gMap.traffic.setMap(gMap.trafficOn ? gMap.map : null); render();
+  }
+  // The person's own position, only on their screen: not sent anywhere and not followed by the map.
+  function gMeStop() { if (gMap && gMap.watch != null) { navigator.geolocation.clearWatch(gMap.watch); gMap.watch = null; } if (gMap?.me) { gMap.me.setMap(null); gMap.me = null; } }
+  function gMe() {
+    if (!gMap || !navigator.geolocation) return;
+    if (gMap.watch != null) { gMeStop(); render(); return; }
+    gMap.watch = navigator.geolocation.watchPosition((p) => {
+      if (!gMap || gMap.watch == null) return; const ll = [p.coords.latitude, p.coords.longitude];
+      if (gMap.me) gMap.me.move(ll); else { gMap.me = new (gPinClass())(ll, 'gl-me', '<i></i>', 'My position'); gMap.me.setMap(gMap.map); gMap.map.panTo({ lat: ll[0], lng: ll[1] }); }
+    }, () => { if (gMap?.watch != null) { gMeStop(); render(); toast('Your location is not available. Allow location for this app.'); } }, { enableHighAccuracy: true, maximumAge: 10000 });
+    render();
+  }
+
+  // ----- Emergency finder: live drive time to the nearest few (2 A&E, 2 police, 2 fire) -----
+  // One "drive" call = up to 6 destinations = 6 elements of "Compute Route Matrix Pro". No map on that screen.
+  async function emLive() {
+    const s = ui.em; const r = s && s.res; if (!r || r.outside || !r.timed || !G_ON() || gem?.loading) return;
+    const pick = ['ae', 'police', 'fire'].flatMap((k) => r.places.filter((p) => p.kind === k).slice(0, 2)); if (!pick.length) return;
+    const mine = { loading: true, by: {} }; gem = mine; if (ui.route === 'emergency') render();
+    try {
+      const x = await gCall({ op: 'drive', origin: s.from, destinations: pick.map((p) => ({ lat: p.lat, lng: p.lng })) });
+      pick.forEach((p, i) => { if (x.drive && x.drive[i]) mine.by[p.id] = x.drive[i]; });
+      if (!Object.keys(mine.by).length) throw gErr('none');
+      mine.at = Date.now();
+    } catch (e) { mine.err = e.message; }
+    mine.loading = false; if (gem === mine && ui.route === 'emergency') render();
+  }
+  // Live only counts for a few minutes: after that the bar and the chips give the time they were looked up.
+  const emOld = () => Date.now() - gem.at > 2 * G_REFRESH;
+  function emLiveBar() {
+    const r = ui.em?.res; if (!r || !G_ON()) return '';
+    const on = gem && gem.at;
+    const t = on ? `<b>${emOld() ? 'Not live now' : '<i class="gl-dot" aria-hidden="true"></i>Live drive times'}</b><span class="small">nearest 2 of each · updated ${fmtTime(new Date(gem.at))}</span>` : gem?.loading || !r.timed ? '<b>Getting drive times…</b>' : `<b>${r.places.some((p) => p.drive) ? 'Typical times, no live traffic' : 'No live drive times'}</b>${gem?.err ? `<span class="small">${esc(gem.err)}</span>` : ''}`;
+    return `<div class="gl-bar ${on && !emOld() ? '' : 'old'}" id="em-live"><div class="gl-bar-main">${t}</div><button class="btn btn-ghost btn-sm" data-action="em-live" ${gem?.loading || !r.timed ? 'disabled' : ''}>↻ ${on ? 'Refresh' : 'Get live times'}</button>${on ? `<div class="gl-bar-note small">${gCredit()}</div>` : ''}</div>`;
+  }
+  // Live line for one place, or '' when there is none (the typical time is shown instead).
+  function emDrive(p) {
+    const l = gem && gem.at && gem.by[p.id]; if (!l) return '';
+    const late = l.typ != null && l.s - l.typ >= 60; const old = emOld();
+    return `<div class="small"><b class="em-min">${fmtMins(l.s)} drive</b> <span class="gl-chip ${old ? 'plan' : ''}">${old ? `At ${fmtTime(new Date(gem.at))}` : 'Live'}</span> ${fmtMi(l.m)}${l.typ != null ? ` · typical ${fmtMins(l.typ)}${late ? ` · <span class="gl-late">${fmtMins(l.s - l.typ)} delay</span>` : ''}` : ''}</div>`;
+  }
+
   function viewEmergency() {
-    const s = ui.em || {}; const r = s.res;
+    const s = ui.em || {}; const r = s.res; const far = G_ON() ? fmtMi : fmtKm;
     const item = (p) => `<div class="em-item"><div class="em-main"><b>${esc(p.name)}</b>
-        <div class="small">${fmtKm(p.dist)} straight line${p.drive ? ` · ~${fmtMins(p.drive.s)} drive${p.drive.m ? ` (${fmtKm(p.drive.m)})` : ''}` : ''}</div>
+        ${emDrive(p)}<div class="small">${far(p.dist)} straight line${p.drive && !(gem && gem.at && gem.by[p.id]) ? ` · ~${fmtMins(p.drive.s)} drive${p.drive.m ? ` (${far(p.drive.m)})` : ''} · <span class="muted">${TYPICAL}</span>` : ''}</div>
         ${p.addr ? `<div class="small muted">${esc(p.addr)}</div>` : ''}${p.note ? `<div class="small muted">${esc(p.note)}</div>` : ''}</div>
       <div class="em-btns">${navTo(p)}</div></div>`;
     const places = runPlaces();
@@ -1726,8 +2104,8 @@
       ${s.err ? `<div class="em-err" role="alert">${esc(s.err)}</div>${gButtons(s.pt)}` : ''}
       ${r && r.outside ? `<div class="em-for"><b>${esc(s.label || 'This spot')}</b> is outside the UK.</div>
         <p>Our own list only covers the UK. Use Google Maps for the nearest hospital and police station:</p>${gButtons(r)}` : ''}
-      ${r && !r.outside ? `<div class="em-for">Nearest to <b>${esc(s.label || 'this spot')}</b>${s.found ? `<div class="small muted">Found: ${esc(s.found)}. Wrong place? Add the town.</div>` : ''}</div>
-        ${!s.busy && r.places.length && !r.places.some((p) => p.drive) && r.timed ? '<p class="small"><b>No drive times</b> (no connection): sorted by straight line. Check the first one is not across water.</p>' : ''}
+      ${r && !r.outside ? `<div class="em-for">Nearest to <b>${esc(s.label || 'this spot')}</b>${s.found ? `<div class="small muted">Found: ${esc(s.found)}. Wrong place? Add the town.</div>` : ''}</div>${emLiveBar()}
+        ${!s.busy && r.places.length && !r.places.some((p) => p.drive) && r.timed && !gem?.at ? '<p class="small"><b>No drive times</b> (no connection): sorted by straight line. Check the first one is not across water.</p>' : ''}
         ${SVC_KINDS.map(([k, label]) => { const list = r.places.filter((p) => p.kind === k).slice(0, 5); return `<h3 class="em-h em-${k}">${esc(label)}</h3>${k === 'police' ? '<p class="small muted">Not all have a public front desk. Check opening hours before you travel.</p>' : ''}${list.map(item).join('') || `<p class="small">${r.ni && k === 'fire' ? 'Our list has no fire stations in Northern Ireland.' : 'Not on our list here.'} Call 999 for the fire service.</p>`}`; }).join('')}
         <h3 class="em-h">Search live instead</h3>${gButtons(r)}
         <p class="small muted">List dated ${svcDateText(r.date)}. A&amp;E departments that see adults 24 hours a day; hospitals can change or divert, so listen to 999. Fire stations may be unstaffed.</p>` : ''}
@@ -1735,18 +2113,20 @@
     </div></div>`;
   }
   async function emSearch(where) {
-    ui.em = { ...(ui.em || {}), busy: where.q ? 'Finding the address…' : 'Finding your location…', err: '', res: null, pt: null, label: '', found: '', q: where.q || (ui.em || {}).q || '' };
+    gem = null; ui.em = { ...(ui.em || {}), busy: where.q ? 'Finding the address…' : 'Finding your location…', err: '', res: null, pt: null, label: '', found: '', q: where.q || (ui.em || {}).q || '' };
     const em = ui.em; const show = () => { if (ui.em === em && ui.route === 'emergency') render(); }; // a newer search wins
     if (ui.route !== 'emergency') go('emergency'); else render();
     try {
       let pt = where.pt;
       if (!pt && where.q) { const g = await geocode(where.q); if (!g) throw new Error(`could not find "${where.q}". Try adding the town or postcode`); pt = { lat: g.lat, lng: g.lng, label: where.q, found: g.label }; }
-      if (!pt) { const g = await geoFix(15000); if (!g) throw new Error('your location is not available. Allow location for this app, or type an address'); pt = { lat: g.lat, lng: g.lng, label: `your location (±${g.acc} m)` }; }
-      em.busy = 'Looking for A&E, police and fire stations…'; em.label = pt.label; em.found = pt.found || ''; em.pt = { lat: pt.lat, lng: pt.lng }; show();
+      if (!pt) { const g = await geoFix(15000); if (!g) throw new Error('your location is not available. Allow location for this app, or type an address'); pt = { lat: g.lat, lng: g.lng, label: `your location (±${g.acc} m)`, gps: true }; }
+      em.busy = 'Looking for A&E, police and fire stations…'; em.label = pt.label; em.found = pt.found || ''; em.pt = { lat: pt.lat, lng: pt.lng };
+      // A phone's own position goes to Google to about 10 m only, with no name; see vwg-routes.
+      const cut = pt.gps ? 4 : 5; em.from = { lat: +pt.lat.toFixed(cut), lng: +pt.lng.toFixed(cut) }; show();
       const res = await findServices(pt.lat, pt.lng); em.res = res; em.busy = ''; show(); // shown at once; drive times follow
       if (res.places.length) { await driveTimes(pt, res.places); res.timed = true;
         if (res.places.every((p) => p.drive)) res.places.sort((a, b) => a.drive.s - b.drive.s); // e.g. the far side of an estuary goes down
-        show();
+        show(); if (ui.em === em && ui.route === 'emergency') emLive();
       }
     } catch (e) { em.err = `Could not search: ${e.message}. Call 999 or 112 in an emergency.`; em.busy = ''; show(); }
   }
@@ -1756,13 +2136,13 @@
   const RC_NOTES = [['choke', 'Choke points'], ['parking', 'Parking'], ['drop', 'Drop-off / pick-up point'], ['haven', 'Safe havens'], ['other', 'Other notes']];
   const RC_MAX_PHOTOS = 8;
   const rcName = (i) => `Route ${'ABC'[i]}`;
-  const rcColor = (d, i) => { const m = d.main || 0; if (i === m) return LM_GOLD; return [0, 1, 2].filter((x) => x !== m).indexOf(i) === 0 ? LM_BLUE : LM_GREY; };
+  const rcColor = (d, i) => { const m = rcMain(d); if (i === m) return LM_GOLD; return [0, 1, 2].filter((x) => x !== m).indexOf(i) === 0 ? LM_BLUE : LM_GREY; };
   const canEditRecce = (r) => !!r && (!r.staffId || r.staffId === db.session || me()?.isAdmin);
   const reccesVisible = () => db.recces.filter((r) => me()?.isAdmin || r.staffId === db.session || (r.siteId && mySiteIds().includes(r.siteId)));
   function rcNew(p = {}) {
     const e = openEntry(db.session);
     return { id: 'rc-' + uid(), isNew: true, title: '', siteId: p.siteId || e?.siteId || myShifts().filter((s) => s.date >= ymd(new Date()))[0]?.siteId || null, date: p.date || ymd(new Date()), leg: p.leg || null,
-      start: { label: p.from || '', lat: null, lng: null }, end: { label: p.to || '', lat: null, lng: null }, routes: [], main: 0, photos: [], staffId: db.session };
+      start: { label: p.from || '', lat: null, lng: null }, end: { label: p.to || '', lat: null, lng: null }, routes: [], main: 0, dep: '', photos: [], staffId: db.session };
   }
   // Douglas-Peucker on [lat, lng] points (metres, local projection), loosened until at most `max` points remain.
   function simplifyLine(pts, max) {
@@ -1791,9 +2171,10 @@
     }
     return { off: best, along };
   }
-  async function rcPlan() {
-    const d = ui.rc; if (!d) return;
-    d.err = ''; d.svcErr = '';
+  // Live routes from Google when set up; otherwise (or if Google fails) typical times from OSRM. auto = on opening.
+  async function rcPlan(auto = false) {
+    const d = ui.rc; if (!d || d.busy) return;
+    d.err = ''; d.svcErr = ''; d.liveErr = gDead ? G_WHY[gDead] : ''; d.tried = true;
     try {
       for (const end of ['start', 'end']) {
         const p = d[end];
@@ -1801,17 +2182,33 @@
         if (p.lat == null || p.dirty) {
           d.busy = 'Finding the addresses…'; render();
           const g = await geocode(p.label); if (!g) throw new Error(`could not find "${p.label}". Try adding the town or postcode`);
+          if (p.lat !== g.lat || p.lng !== g.lng) d.moved = true;
           Object.assign(p, { lat: g.lat, lng: g.lng, found: g.label, dirty: false });
         }
+      }
+      if (!d.title) d.title = `${d.start.label.split(',')[0]} → ${d.end.label.split(',')[0]}`;
+      if (G_ON()) {
+        d.busy = 'Getting live routes…'; render();
+        let state = '';
+        try { state = await gPlan(d); } catch (e) { d.liveErr = e.message; }
+        if (state === 'ok') {
+          const cur = ui.rc;
+          try { await gFindServices(d); } catch (e) { cur.svcErr = `Could not load emergency services along the routes: ${e.message}. Try again later.`; }
+          if (ui.rc === cur && gFor(cur)) { if (rcTyping()) gPatch(cur); else render(); }
+          return;
+        }
+        if (state === 'gone' || ui.rc !== d || ui.route !== 'recce') { d.busy = ''; d.tried = false; return; } // left meanwhile: start again next time
+        if (gFor(d)) gClear(); // never keep Google's routes next to the other map
+        d.tried = true;
+        if (auto && d.routes.some((r) => r.line)) { d.busy = ''; render(); return; } // a saved typical-time recce is still there
       }
       d.busy = 'Working out routes…'; render();
       const r = await osmFetch(`${OSRM}/route/v1/driving/${d.start.lng},${d.start.lat};${d.end.lng},${d.end.lat}?alternatives=true&overview=full&geometries=geojson&steps=false`, {}, 20000);
       if (r.code !== 'Ok' || !r.routes || !r.routes.length) throw new Error('no driving route was found between these places');
-      const old = d.routes || [];
-      d.routes = r.routes.slice(0, 3).map((x, i) => ({ distance: Math.round(x.distance), duration: Math.round(x.duration), via: (x.legs && x.legs[0] && x.legs[0].summary) || '',
-        line: simplifyLine(x.geometry.coordinates.map(([ln, la]) => [+la.toFixed(5), +ln.toFixed(5)]), 400), notes: (old[i] && old[i].notes) || {}, services: [], svc: 'failed' }));
-      d.main = 0;
-      if (!d.title) d.title = `${d.start.label.split(',')[0]} → ${d.end.label.split(',')[0]}`;
+      const free = r.routes.slice(0, 3).map((x) => ({ distance: Math.round(x.distance), duration: Math.round(x.duration), via: (x.legs && x.legs[0] && x.legs[0].summary) || '',
+        line: simplifyLine(x.geometry.coordinates.map(([ln, la]) => [+la.toFixed(5), +ln.toFixed(5)]), 400), services: [], svc: 'failed' }));
+      const shown = (d.routes || []).filter((x) => x.line); const a = rcAssign(d, free, shown.length && !d.moved ? shown : null);
+      d.routes = a.slots.map((x, i) => (a.routes[i] ? { ...a.routes[i], ...x } : x)); d.main = a.main; d.check = a.check; d.moved = false;
       d.busy = 'Finding A&E, police and fire stations along the routes…'; render();
       try { await rcServices(d); } catch (e) { d.svcErr = `Could not load emergency services along the routes: ${e.message}. Try again later.`; }
     } catch (e) { d.err = `Could not plan the route: ${e.message}.`; }
@@ -1819,35 +2216,46 @@
   }
   async function rcServices(d) {
     const data = await svcData();
-    d.routes.forEach((r) => {
-      const out = r.line.filter(([la, ln]) => !inUk(data, la, ln)).length;
-      r.svc = out === r.line.length ? 'outside' : out ? 'part' : r.line.some(([la, ln]) => isNi(la, ln)) ? 'ni' : 'ok'; r.svcDate = data.date;
-      r.services = data.places.map((p) => { const m = alongRoute(r.line, p); return m.off <= 1000 ? { ...p, off: Math.round(m.off), along: Math.round(m.along) } : null; })
-        .filter(Boolean).sort((a, b) => a.along - b.along);
-    });
+    d.routes.filter((r) => r.line).forEach((r) => rcMatch(data, r, r.line));
+  }
+  // Puts what the list has within 1 km of a line on route r, and how far the list covers that line.
+  function rcMatch(data, r, line) {
+    const out = line.filter(([la, ln]) => !inUk(data, la, ln)).length;
+    r.svc = out === line.length ? 'outside' : out ? 'part' : line.some(([la, ln]) => isNi(la, ln)) ? 'ni' : 'ok'; r.svcDate = data.date;
+    r.services = data.places.map((p) => { const m = alongRoute(line, p); return m.off <= 1000 ? { ...p, off: Math.round(m.off), along: Math.round(m.along) } : null; })
+      .filter(Boolean).sort((a, b) => a.along - b.along);
   }
   // What the list does not cover, in words: shown with the route and on the print. '' = fully checked.
   const rcSvcGap = (r) => (r.svc === 'ok' ? '' : r.svc === 'outside' ? 'This route is outside the UK, which our list does not cover. Emergency number: 112. Use Google Maps for hospitals and police.'
     : r.svc === 'ni' ? 'Our list has no fire stations in Northern Ireland.' : r.svc === 'part' ? 'Part of this route is outside the UK, which our list does not cover. Emergency number there: 112.' : 'Emergency services were not checked for this route (the list did not load). Press Plan again.');
+  // A recce planned with Google keeps only what the person entered: places, date, "leave at", and per route the name
+  // they typed, their notes and its number. No route line, time, distance, road name or turn (they are in `gl`).
   function rcRecord(d) {
+    const live = !d.routes.some((r) => r.line); let main = d.main || 0;
+    let routes = d.routes;
+    if (live) {
+      const own = d.routes.map((s, i) => ({ s, i })).filter(({ s, i }) => rcHas(s) || i === main);
+      main = Math.max(0, own.findIndex((x) => x.i === main)); routes = own.map(({ s, i }) => ({ n: i < rcShown(d) ? i + 1 : s.n || i + 1, name: (s.name || '').trim().slice(0, 60), notes: s.notes || {} }));
+    }
     const clean = (p) => ({ label: p.label, lat: p.lat, lng: p.lng, found: p.found || '' });
     return { id: d.id, staffId: d.staffId || db.session, siteId: d.siteId || null, date: d.date || null, leg: d.leg || null, title: (d.title || '').trim().slice(0, 140),
-      start: clean(d.start), end: clean(d.end), routes: d.routes, main: d.main || 0, photos: d.photos || [], createdAt: d.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString(), updatedBy: db.session };
+      start: clean(d.start), end: clean(d.end), dep: d.dep || '', ...(live ? { live: true } : {}), routes, main, photos: d.photos || [], createdAt: d.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString(), updatedBy: db.session };
   }
   function rcSave() {
     const d = ui.rc; if (!d) return;
     if (!d.routes.length) { d.err = 'Plan the route first.'; render(); return; }
     if (!(d.title || '').trim()) { d.err = 'Give the recce a title.'; render(); return; }
+    if (d.start.dirty || d.end.dirty) { d.err = 'The start or destination has changed. Tap Plan again, then save.'; render(); return; }
     const rec = rcRecord(d); const i = db.recces.findIndex((x) => x.id === rec.id);
     if (i >= 0) { if (!canEditRecce(db.recces[i])) return; db.recces[i] = rec; } else db.recces.push(rec);
-    save(); ui.rc = { ...JSON.parse(JSON.stringify(rec)) }; d.err = ''; render(); toast('Recce saved');
+    save(); ui.rc = { ...JSON.parse(JSON.stringify(rec)), routes: d.routes, main: d.main || 0, check: d.check, tried: true, liveErr: d.liveErr, svcErr: d.svcErr }; render(); toast('Recce saved');
   }
   function viewRecces() {
     const list = reccesVisible().slice().sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     return topbar('Route Recce', { left: ui.stack.length ? 'back' : 'menu' }) + `<div class="page"><div class="pad">
       <button class="btn btn-gold btn-block" data-action="rc-new" style="margin-bottom:12px">${ic(I.plus, 18)}New route recce</button>
       ${list.length ? `<div class="card">${list.map((r) => `<button class="item" data-action="rc-open" data-id="${r.id}"><div class="item-main"><div class="item-title">${esc(r.title || 'Route recce')}</div>
-        <div class="item-sub">${r.date ? esc(dmy(parseYmd(r.date))) + ' · ' : ''}${esc(siteById(r.siteId)?.name || 'No job')} · ${r.routes.length} route${r.routes.length === 1 ? '' : 's'} · by ${esc(staffById(r.staffId)?.name || 'Unknown')}</div></div><span class="chev">${ic(I.right, 22, 1.6)}</span></button>`).join('')}</div>`
+        <div class="item-sub">${r.date ? esc(dmy(parseYmd(r.date))) + ' · ' : ''}${esc(siteById(r.siteId)?.name || 'No job')} · ${r.live ? 'worked out when opened' : `${r.routes.length} route${r.routes.length === 1 ? '' : 's'}`} · by ${esc(staffById(r.staffId)?.name || 'Unknown')}</div></div><span class="chev">${ic(I.right, 22, 1.6)}</span></button>`).join('')}</div>`
         : '<div class="empty">No recces yet. Plan one from a run-sheet movement or start a new one.</div>'}
       <p class="small muted">Recces are shared with the team on that job and HQ.</p></div></div>`;
   }
@@ -1859,17 +2267,15 @@
       ${p.found && p.lat != null ? `<div class="small muted">Found: ${esc(p.found)}</div>` : ''}</div>`;
   }
   function rcRouteHtml(r, i, d) {
-    const main = i === d.main; const ro = d.ro;
-    const svc = SVC_KINDS.map(([k, label]) => { const l = r.services.filter((p) => p.kind === k); return l.length ? `<div class="rc-svc"><b class="em-${k}">${esc(label)}</b>${l.map((p) => `<div class="rc-svc-item"><span>${esc(p.name)}</span><span class="small muted">at ${fmtKm(p.along)} · ${p.off < 50 ? 'on the route' : fmtKm(p.off) + ' off'}</span><span class="rc-svc-btns">${navTo(p)}</span></div>`).join('')}</div>` : ''; }).join('')
-      || (r.svc === 'ok' ? '<div class="small muted">No 24-hour A&amp;E, police or fire station on our list within 1 km of this route.</div>' : '');
-    const gap = rcSvcGap(r); const mid = r.line[Math.floor(r.line.length / 2)];
+    const main = i === rcMain(d); const ro = d.ro;
     return `<section class="rc-route ${main ? 'main' : ''}"><div class="rc-route-head"><span class="rc-sw" style="background:${rcColor(d, i)}"></span>
         <b>${rcName(i)}${main ? ' · main' : ' · alternate'}</b><span class="rc-dist">${fmtKm(r.distance)} · ${fmtMins(r.duration)}</span></div>
+      <div class="small muted gl-typ">${TYPICAL}</div>
       ${r.via ? `<div class="small muted">via ${esc(r.via)}</div>` : ''}
+      ${rcCheckHtml(r, i, d)}
       ${!main && !ro ? `<button class="btn btn-ghost btn-sm" data-action="rc-main" data-i="${i}">Make this the main route</button>` : ''}
-      <details ${main ? 'open' : ''}><summary>Emergency services within 1 km${r.svc === 'ok' ? ` (${r.services.length})` : ''}</summary>${gap ? `<div class="em-err">${esc(gap)}</div>` : ''}${svc}
-        ${gap && mid ? gButtons({ lat: mid[0], lng: mid[1] }) : ''}${r.svcDate ? `<div class="small muted">List dated ${svcDateText(r.svcDate)}. Check police opening hours.</div>` : ''}</details>
-      <details ${main ? 'open' : ''}><summary>Notes</summary>${RC_NOTES.map(([k, label]) => `<div class="field"><label>${label}</label><textarea class="input" rows="2" data-rc-note="${i}:${k}" ${ro ? 'readonly' : ''}>${esc((r.notes || {})[k] || '')}</textarea></div>`).join('')}</details>
+      <details ${main ? 'open' : ''}><summary>Emergency services within 1 km${r.svc === 'ok' ? ` (${r.services.length})` : ''}</summary>${rcSvcHtml(r, false)}</details>
+      ${r.name ? rcOwnName(r, i, d) : ''}${rcNotesHtml(r, i, d, main)}
     </section>`;
   }
   function viewRecce() {
@@ -1882,12 +2288,15 @@
       <div class="field"><label>Title</label><input class="input" data-rc="title" value="${esc(d.title || '')}" placeholder="e.g. Hotel to venue" ${d.ro ? 'readonly' : ''}></div>
       <div class="row"><div class="field"><label>Job / site</label><select class="input" data-rc="siteId" ${d.ro ? 'disabled' : ''}><option value="">— None —</option>${sites.map((x) => `<option value="${x.id}" ${x.id === d.siteId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Date</label><input class="input" type="date" data-rc="date" value="${esc(d.date || '')}" ${d.ro ? 'readonly' : ''}></div></div>
+      ${G_ON() || d.dep ? `<div class="field"><label>Leave at (optional)</label><input class="input" type="time" data-rc="dep" value="${esc(d.dep || '')}" ${d.ro ? 'readonly' : ''}><div class="small muted">Empty = leave now. A later time shows the traffic expected then${G_ON() ? '' : ' (not available without live traffic)'}.</div></div>` : ''}
       ${rcPlaceField('start', 'Start')}${rcPlaceField('end', 'Destination')}
       ${d.ro ? '' : `<button class="btn btn-dark btn-block" data-action="rc-plan" ${d.busy ? 'disabled' : ''}>${d.routes.length ? 'Plan again' : 'Plan route'}</button>`}
       ${d.busy ? `<div class="em-busy">${esc(d.busy)}</div>` : ''}${d.err ? `<div class="em-err" role="alert">${esc(d.err)}</div>` : ''}${d.svcErr ? `<div class="em-err">${esc(d.svcErr)}</div>` : ''}
-      ${d.routes.length ? `<div class="rc-map" id="rc-map" role="img" aria-label="Map of the planned routes"></div>
+      ${!gFor(d) && d.routes.length && !rcShown(d) && !d.busy ? '<button class="btn btn-ghost btn-block" data-action="rc-plan">Try again</button>' : ''}
+      ${gFor(d) ? gViewHtml(d) : rcShown(d) ? `<div class="gl-bar old" id="gl-typical" role="status"><div class="gl-bar-main"><b>Typical time, no live traffic</b>${d.liveErr ? `<span class="small">${esc(d.liveErr[0].toUpperCase() + d.liveErr.slice(1))}.</span>` : ''}</div>${G_ON() ? '<button class="btn btn-ghost btn-sm" data-action="rc-plan">↻ Try live traffic</button>' : ''}</div>
+        <div class="rc-map" id="rc-map" role="img" aria-label="Map of the planned routes"></div>
         <div class="rc-legend small"><span><i style="background:${LM_GOLD}"></i>Main</span><span><i style="background:${LM_BLUE}"></i><i style="background:${LM_GREY}"></i>Alternates</span>${SVC_KINDS.map(([k, l, c]) => `<span><i class="dot" style="background:${c}"></i>${esc(SVC_NAME[k])}</span>`).join('')}</div>
-        ${d.routes.map((r, i) => rcRouteHtml(r, i, d)).join('')}` : ''}
+        ${d.routes.slice(0, rcShown(d)).map((r, i) => rcRouteHtml(r, i, d)).join('')}${rcLostHtml(d)}` : ''}
       <h3 class="rc-h">Photos</h3>
       <div class="rc-photos">${(d.photos || []).map((ph) => `<figure><img src="${ph.data}" alt="Recce photo ${esc(fmtStamp(ph.t))}"><figcaption>${esc(fmtStamp(ph.t))}${ph.lat != null ? ` · ${ph.lat}, ${ph.lng} ±${ph.acc} m` : ' · no location'}</figcaption>${d.ro ? '' : `<button class="rc-ph-del" data-action="rc-photo-del" data-id="${ph.id}" aria-label="Remove photo">✕</button>`}</figure>`).join('') || '<div class="small muted">No photos yet.</div>'}</div>
       ${d.ro || (d.photos || []).length >= RC_MAX_PHOTOS ? '' : `<label class="btn btn-ghost btn-block rc-add-photo">📷 Add photo<input type="file" accept="image/*" capture="environment" id="rc-photo" hidden></label><p class="small muted">Each photo is stamped with the time and GPS position.</p>`}
@@ -1895,7 +2304,7 @@
         ${saved ? `<button class="btn btn-dark btn-block" data-action="rc-print" data-id="${d.id}">Print / save as PDF</button>` : ''}
         ${saved && !d.ro ? `<button class="btn btn-ghost btn-block" data-action="rc-delete" data-id="${d.id}">Delete recce</button>` : ''}</div>
       ${saved ? `<p class="small muted">Saved by ${esc(staffById(saved.staffId)?.name || 'Unknown')} · updated ${fmtStamp(saved.updatedAt)}. Shared with the team on this job and HQ.</p>` : ''}
-      <p class="small muted em-credit">${SVC_CREDIT} ${OSM_CREDIT} · routes © OSRM (free demo server, fair use)</p>
+      <p class="small muted em-credit">${gFor(d) ? `${gCredit()}<br>${SVC_CREDIT} Addresses © <a class="link" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>` : `${SVC_CREDIT} ${OSM_CREDIT} · routes © OSRM (free demo server, fair use)`}</p>
     </div></div>`;
   }
   // VWG-branded print page (black/gold, logo, footer) for Save as PDF.
@@ -1903,22 +2312,25 @@
     const r = db.recces.find((x) => x.id === ui.params.id);
     if (!r) return topbar('Route Recce', { left: 'back' }) + '<div class="page white"><div class="empty-state">This recce is no longer available.</div></div>';
     const site = siteById(r.siteId); const main = r.routes[r.main || 0];
+    // Planned with Google: the page has the person's own data only. Google's map, times and turns are not printed.
+    const own = r.routes.some((x) => x.line) ? '' : `<p class="pd-sum pd-own"><b>Main route:</b> ${esc(main && main.name ? main.name : rcName(((main && main.n) || 1) - 1))}. Map, times and turns are not printed: open this recce in VWG Staff for live traffic.</p>
+        ${r.routes.filter((x) => rcHas(x)).map((x) => `<section class="pd-route"><h2>${esc(x.name || rcName((x.n || 1) - 1))}${x === main ? ' (main)' : ' (alternate)'}</h2>${RC_NOTES.filter(([k]) => (x.notes || {})[k]).map(([k, label]) => `<h3>${label}</h3><p class="pd-note">${esc(x.notes[k])}</p>`).join('') || '<p class="muted">No notes.</p>'}</section>`).join('')}`;
     const svcTable = (rt) => (rcSvcGap(rt) ? `<p><b>${esc(rcSvcGap(rt))}</b></p>` : '') + (rt.services.length ? `<table class="pd-table"><thead><tr><th>Type</th><th>Name</th><th>Along route</th><th>Off route</th></tr></thead><tbody>${rt.services.map((p) => `<tr><td>${esc(SVC_NAME[p.kind])}</td><td>${esc(p.name)}${p.addr ? `<br><span class="muted">${esc(p.addr)}</span>` : ''}</td><td>${fmtKm(p.along)}</td><td>${p.off < 50 ? 'on route' : fmtKm(p.off)}</td></tr>`).join('')}</tbody></table>` : rt.svc === 'ok' ? '<p class="muted">None on our list within 1 km.</p>' : '');
     return `<div class="no-print pd-bar"><button class="btn btn-ghost btn-sm" data-action="back">‹ Back</button><button class="btn btn-gold btn-sm" data-action="print">Print / Save as PDF</button></div>
       <article class="print-doc">
         <header class="pd-head">${logoImg(150)}<div><div class="pd-kicker">ROUTE RECCE</div><h1>${esc(r.title || 'Route recce')}</h1></div></header>
         <table class="pd-meta"><tr><th>Job / site</th><td>${esc(site ? `${site.name} (${site.customer || ''})` : '—')}</td><th>Date</th><td>${r.date ? dmy(parseYmd(r.date)) : '—'}</td></tr>
           <tr><th>Start</th><td>${esc(r.start.label)}</td><th>Destination</th><td>${esc(r.end.label)}</td></tr>
-          <tr><th>Prepared by</th><td>${esc(staffById(r.staffId)?.name || 'Unknown')}</td><th>Updated</th><td>${fmtStamp(r.updatedAt)}</td></tr></table>
-        <div class="rc-map pd-map" id="rc-map" data-print="1"></div>
-        ${main ? `<p class="pd-sum"><b>Main route:</b> ${rcName(r.main || 0)} · ${fmtKm(main.distance)} · ${fmtMins(main.duration)}${main.via ? ` · via ${esc(main.via)}` : ''}</p>` : ''}
-        ${r.routes.map((rt, i) => `<section class="pd-route"><h2><span class="rc-sw" style="background:${rcColor(r, i)}"></span>${rcName(i)}${i === (r.main || 0) ? ' (main)' : ' (alternate)'} · ${fmtKm(rt.distance)} · ${fmtMins(rt.duration)}${rt.via ? ` · via ${esc(rt.via)}` : ''}</h2>
+          <tr><th>Prepared by</th><td>${esc(staffById(r.staffId)?.name || 'Unknown')}</td><th>Updated</th><td>${fmtStamp(r.updatedAt)}</td></tr>${r.dep ? `<tr><th>Leave at</th><td colspan="3">${esc(r.dep)}</td></tr>` : ''}</table>
+        ${own || `<div class="rc-map pd-map" id="rc-map" data-print="1"></div>
+        ${main && main.line ? `<p class="pd-sum"><b>Main route:</b> ${rcName(r.main || 0)} · ${fmtKm(main.distance)} · ${fmtMins(main.duration)}${main.via ? ` · via ${esc(main.via)}` : ''} · ${TYPICAL}</p>` : ''}
+        ${r.routes.filter((rt) => rt.line).map((rt, i) => `<section class="pd-route"><h2><span class="rc-sw" style="background:${rcColor(r, i)}"></span>${rcName(i)}${i === (r.main || 0) ? ' (main)' : ' (alternate)'} · ${fmtKm(rt.distance)} · ${fmtMins(rt.duration)}${rt.via ? ` · via ${esc(rt.via)}` : ''}</h2>
           <h3>Emergency services within 1 km</h3>${svcTable(rt)}
-          ${RC_NOTES.filter(([k]) => (rt.notes || {})[k]).map(([k, label]) => `<h3>${label}</h3><p class="pd-note">${esc(rt.notes[k])}</p>`).join('') || '<p class="muted">No notes.</p>'}</section>`).join('')}
+          ${RC_NOTES.filter(([k]) => (rt.notes || {})[k]).map(([k, label]) => `<h3>${label}</h3><p class="pd-note">${esc(rt.notes[k])}</p>`).join('') || '<p class="muted">No notes.</p>'}</section>`).join('')}${r.routes.filter((x) => !x.line && rcHas(x)).map((x) => `<section class="pd-route"><h2>${esc(x.name || 'Another route')} (not offered when this was saved)</h2>${RC_NOTES.filter(([k]) => (x.notes || {})[k]).map(([k, label]) => `<h3>${label}</h3><p class="pd-note">${esc(x.notes[k])}</p>`).join('')}</section>`).join('')}`}
         ${(r.photos || []).length ? `<section class="pd-route"><h2>Photos</h2><div class="pd-photos">${r.photos.map((ph) => `<figure><img src="${ph.data}" alt=""><figcaption>${esc(fmtStamp(ph.t))}${ph.lat != null ? ` · ${ph.lat}, ${ph.lng} ±${ph.acc} m` : ''}</figcaption></figure>`).join('')}</div></section>` : ''}
-        <p class="pd-emerg">In an emergency call 999 (UK) / 112 (Europe). ${main?.svcDate ? `Emergency services list dated ${svcDateText(main.svcDate)}. ` : ''}Check details and police opening hours before relying on them.</p>
-        <p class="small muted">${SVC_CREDIT}</p>
-        <footer class="pd-foot"><span>© Van Wyngaardt Global · Confidential · Printed ${fmtStamp(new Date().toISOString())}</span><span>Map data © OpenStreetMap contributors · Routes © OSRM</span></footer>
+        <p class="pd-emerg">In an emergency call 999 (UK) / 112 (Europe). ${main?.svcDate && !own ? `Emergency services list dated ${svcDateText(main.svcDate)}. ` : ''}${own ? '' : 'Check details and police opening hours before relying on them.'}</p>
+        ${own ? '' : `<p class="small muted">${SVC_CREDIT}</p>`}
+        <footer class="pd-foot"><span>© Van Wyngaardt Global · Confidential · Printed ${fmtStamp(new Date().toISOString())}</span>${own ? '' : '<span>Map data © OpenStreetMap contributors · Routes © OSRM</span>'}</footer>
       </article>`;
   }
   // Recce map (Leaflet): main route gold, alternates blue / grey, services as coloured dots, start and end markers.
@@ -1927,22 +2339,23 @@
     const el = document.getElementById('rc-map');
     if (rcMap && (!el || !document.body.contains(rcMap.el) || rcMap.el !== el)) { try { rcMap.map.remove(); } catch (e) { /* gone */ } rcMap = null; }
     if (!el || el.classList.contains('lm-ready')) return;
-    const d = ui.route === 'recce-print' ? db.recces.find((x) => x.id === ui.params.id) : ui.rc; if (!d || !d.routes.length) return;
+    const d = ui.route === 'recce-print' ? db.recces.find((x) => x.id === ui.params.id) : ui.rc; if (!d || !d.routes.some((r) => r.line)) return;
     let L; try { L = await loadLeaflet(); } catch (e) { el.classList.add('lm-failed'); el.innerHTML = '<span>Map not available offline.</span>'; return; }
     if (!document.body.contains(el) || el.classList.contains('lm-ready')) return;
     el.classList.add('lm-ready');
     const print = !!el.dataset.print;
     const map = L.map(el, { zoomControl: !print, attributionControl: true, dragging: !print, scrollWheelZoom: false, tap: false, zoomAnimation: !print, fadeAnimation: !print });
     map.attributionControl.setPrefix(false); lmTiles(L).addTo(map);
-    const order = d.routes.map((_, i) => i).filter((i) => i !== (d.main || 0)).concat([d.main || 0]);
+    const mainI = (d.main || 0) < d.routes.filter((r) => r.line).length ? d.main || 0 : 0;
+    const order = d.routes.map((_, i) => i).filter((i) => i !== mainI && d.routes[i].line).concat([mainI]);
     const all = [];
     order.forEach((i) => {
-      const r = d.routes[i]; const main = i === (d.main || 0); const color = rcColor(d, i);
+      const r = d.routes[i]; const main = i === mainI; const color = rcColor(d, i);
       if (main) L.polyline(r.line, { color: '#0d0d0d', weight: 9, opacity: 0.55, interactive: false }).addTo(map);
       L.polyline(r.line, { color, weight: main ? 6 : 4, opacity: main ? 1 : 0.8, dashArray: main ? null : '8 6', className: `rc-line rc-line-${main ? 'main' : 'alt'}`, interactive: false }).addTo(map);
       all.push(...r.line);
     });
-    (d.routes[d.main || 0].services || []).forEach((p) => {
+    (d.routes[mainI].services || []).forEach((p) => {
       L.circleMarker([p.lat, p.lng], { radius: 7, color: '#fff', weight: 2, fillColor: SVC_COLOR[p.kind], fillOpacity: 1, className: `rc-svc-dot rc-${p.kind}` }).bindTooltip(`${esc(SVC_NAME[p.kind])}: ${esc(p.name)}`).addTo(map);
     });
     const pin = (ll, txt, cls) => L.marker(ll, { icon: L.divIcon({ className: 'rc-pin-icon', html: `<div class="rc-pin ${cls}">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }), keyboard: false, interactive: false }).addTo(map);
@@ -2453,6 +2866,7 @@
       <p>To keep you and our clients safe and to run the assignment, which includes checking that clock-ins and clock-outs are made on site: legitimate interests (UK GDPR Art 6(1)(f)) and, in an emergency, protecting someone's vital interests (Art 6(1)(d)). We use your location only for these reasons. Apart from that clock-in and clock-out check, we do not use it to monitor performance.</p>
       <h3>Who sees it</h3>
       <p>VWG managers, the team on the same job where it says so above, and our service providers (Supabase, data stored in London; OpenStreetMap services, which receive the places and positions needed for maps, addresses and routes, but not your name). If you tap a button that opens Google Maps, Apple Maps or Waze, that app receives the place it is opening. We never sell your data.</p>
+      ${CONFIG.googleMapsKey ? `<p><b>Live traffic (Google):</b> for live routes and drive times, our server sends Google the positions needed (start, destination or where you are searching from, and the emergency services nearby), but not your name. A live route also opens a Google map on your phone, so Google receives your phone's internet address and device details (<a class="link" href="${G_PRIVACY}" target="_blank" rel="noopener">Google's privacy policy</a>). We do not save Google's routes or times. We count live lookups per person per day to limit cost, and keep the counts for 35 days.</p>` : ''}
       <h3>How long we keep it</h3>
       <p>Positions saved while you are on shift are deleted 90 days after the shift. Live-share positions and route history are kept up to 90 days, then deleted, unless needed for an incident record. Positions saved with a clock-in, clock-out or welfare check stay with your timesheet and welfare records and are not deleted automatically. If a journey is written up as a route log for the assignment, that log is kept with the client file. Incident records, including any SOS, are kept for the assignment for 6 years, for insurance and legal claims. Recces are kept for the life of the client relationship plus 12 months.</p>
       <h3>Your rights</h3>
@@ -3536,7 +3950,7 @@
     const keepMaps = lmKeep();
     app.innerHTML = hqShell(sosStrip() + (VIEWS[ui.route] || viewHq)());
     lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
-    mountRcMap(); sosCheck();
+    mountRcMap(); rcEnter(); sosCheck();
     window.scrollTo(0, y); // live refreshes keep your place; go() scrolls new pages to the top
     bindPage(); hqTooltips(); hqCheckAlerts(); syncLiveWatch();
     const n = helpAlerts().length + db.sosAlerts.filter(sosOpen).length; document.title = `${n ? `(${n}) ${db.sosAlerts.some(sosOpen) ? 'SOS' : 'HELP'} · ` : ''}VWG HQ Console`;
@@ -3570,7 +3984,7 @@
     app.innerHTML = sosStrip() + (VIEWS[ui.route] || viewHome)() + (fab ? sosFabHtml() : '') + (ui.drawer ? drawer() : '');
     document.body.classList.toggle('has-sos-fab', fab);
     lmRestore(keepMaps); if (document.querySelector('.live-map')) mountLiveMaps(); else lmPrune();
-    mountRcMap(); sosCheck();
+    mountRcMap(); rcEnter(); sosCheck();
     updateAppBadge(attention().total);
     setTimeout(updateDelivered, 0);
     if (openEntry(db.session)) startTracking(); else stopTracking();
@@ -3580,6 +3994,7 @@
     ticker = setInterval(tick, 1000);
   }
   function tick() {
+    gTick();
     if (Date.now() - liveRefreshAt > 5000) { refreshLiveCards(); if (sosAlarmEl) sosCheck(); }
     if (Date.now() - sosPushCheckAt > 5000) { sosPushCheckAt = Date.now(); sosPushTick(); }
     if (CLOUD && cloud.renderWanted && !$('#sheet-root').children.length && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) { cloud.renderWanted = false; render(); return; }
@@ -3663,6 +4078,7 @@
   document.addEventListener('input', (ev) => {
     const el = ev.target; const d = ui.rc; if (!d || d.ro || !el.dataset) return;
     if (el.dataset.rc) d[el.dataset.rc] = el.value;
+    else if (el.dataset.rcName) { const r = d.routes[+el.dataset.rcName]; if (r) r.name = el.value.slice(0, 60); }
     else if (el.dataset.rcPlace) { const p = d[el.dataset.rcPlace]; p.label = el.value; p.dirty = true; p.found = ''; }
     else if (el.dataset.rcNote) { const [i, k] = el.dataset.rcNote.split(':'); const r = d.routes[+i]; if (r) r.notes = { ...(r.notes || {}), [k]: el.value.slice(0, 2000) }; }
   });
@@ -3670,6 +4086,9 @@
     if (ev.target.classList?.contains('em-pick') && ev.target.value) { const q = ev.target.value; ui.em = { q }; emSearch({ q }); return; }
     if (ev.target.dataset?.rcPick && ev.target.value && ui.rc) { ui.rc[ev.target.dataset.rcPick] = { label: ev.target.value, lat: null, lng: null, dirty: true }; render(); return; }
     if (ev.target.dataset?.rc && ui.rc && ev.target.tagName === 'SELECT') { ui.rc[ev.target.dataset.rc] = ev.target.value || null; return; }
+    if ((ev.target.dataset?.rc === 'dep' || ev.target.dataset?.rc === 'date') && gFor(ui.rc)) { // new time: one new look-up once they've finished choosing
+      clearTimeout(gl.depT); gl.depT = setTimeout(() => { if (gFor(ui.rc)) gRefresh(); }, 900); return;
+    }
     if (ev.target.id === 'rc-photo' && ev.target.files?.[0] && ui.rc) {
       const file = ev.target.files[0]; toast('Adding photo…');
       try {
@@ -3899,13 +4318,19 @@
       case 'rc-new': ui.rc = rcNew({ from: btn.dataset.from, to: btn.dataset.to, siteId: btn.dataset.site, date: btn.dataset.date, leg: btn.dataset.leg }); go('recce', { id: ui.rc.id }); break;
       case 'rc-open': ui.rc = null; go('recce', { id }); break;
       case 'rc-plan': rcPlan(); break;
+      case 'gl-refresh': gRefresh(); break;
+      case 'gl-traffic': gTraffic(); break;
+      case 'gl-me': gMe(); break;
+      case 'em-live': emLive(); break;
+      case 'rc-move': rcMoveNotes(+btn.dataset.i, +btn.dataset.j); break;
+      case 'rc-check-ok': if (ui.rc) { ui.rc.check = (ui.rc.check || []).filter((x) => x !== +btn.dataset.i); render(); } break;
       case 'rc-save': rcSave(); break;
       case 'rc-main': if (ui.rc && !ui.rc.ro) { ui.rc.main = +btn.dataset.i; render(); } break;
       case 'rc-here': {
         const end = btn.dataset.end; if (!ui.rc) break; btn.textContent = 'finding you…';
         const g = await geoFix(15000); if (!ui.rc) break;
         if (!g) { toast('Could not get your location'); render(); break; }
-        ui.rc[end] = { label: `My location (${g.lat}, ${g.lng})`, lat: g.lat, lng: g.lng, found: `±${g.acc} m`, dirty: false }; render(); break;
+        ui.rc[end] = { label: `My location (${g.lat}, ${g.lng})`, lat: g.lat, lng: g.lng, found: `±${g.acc} m`, dirty: false }; ui.rc.moved = true; render(); break;
       }
       case 'rc-photo-del': if (ui.rc && !ui.rc.ro) { ui.rc.photos = ui.rc.photos.filter((p) => p.id !== id); render(); toast('Photo removed: save the recce to keep the change'); } break;
       case 'rc-print': go('recce-print', { id }); break;
