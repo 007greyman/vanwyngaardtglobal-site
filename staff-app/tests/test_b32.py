@@ -464,6 +464,31 @@ with sync_playwright() as p:
     nc.screenshot(path=SHOTS + '/13_cloud_duress_sender.png')
     c2.close()
 
+    # ---------- Privacy page: Profile > Privacy, every staff role, small phone ----------
+    for role, email in (('officer', 'daniel'), ('job-only', 'liam'), ('manager', 'jack')):
+        c3 = browser.new_context(viewport={'width': 360, 'height': 740}, device_scale_factor=2)
+        c3.route('**/*', route_demo); c3.add_init_script(GEO_MOCK)
+        pp = c3.new_page(); pp.on('pageerror', lambda e: errors.append(str(e))); pp.clock.install()
+        pp.goto(BASE + 'index.html'); pp.clock.run_for(500); pp.wait_for_timeout(300)
+        login(pp, email + '@vanwyngaardtglobal.com')
+        if role == 'job-only':
+            dj = stored(pp); [x for x in dj['staff'] if x['email'].startswith('liam')][0]['jobOnly'] = True
+            pp.evaluate("(s) => localStorage.setItem('vwg-staff-v2', s)", json.dumps(dj)); pp.reload(); pp.clock.run_for(800); pp.wait_for_timeout(300)
+        nav(pp, 'profile')
+        check(f'privacy ({role}): link on My Profile', visible(pp, '.pf [data-nav=privacy]'))
+        pp.click('.pf [data-nav=privacy]'); pp.clock.run_for(200); pp.wait_for_timeout(200)
+        html = pp.inner_html('.privacy-notice'); t = pp.inner_text('.privacy-notice')
+        check(f'privacy ({role}): page shows with every section', 'Privacy' in pp.inner_text('.topbar') and all(k in t for k in ('309A High Road', 'Live location sharing:', 'SOS:', 'Route recces:', 'legitimate interests', 'OpenStreetMap', '90 days', '6 years', '12 months', 'ico.org.uk')), t[:300])
+        hint = re.findall(r"duress|silent|covert|coerc|discreet|hidden|secret|under threat|managers only|welfare|I'M OK|three things|other alert", html + ' ' + t, re.I)
+        check(f'privacy ({role}): no duress wording or hint', not hint, hint)
+        check(f'privacy ({role}): fits a 360 px phone, text 16 px', pp.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.privacy-notice *')].every((e) => e.getBoundingClientRect().right <= innerWidth) && parseFloat(getComputedStyle(document.querySelector('.privacy-notice li')).fontSize) >= 16"))
+        if role == 'officer':
+            pp.clock.run_for(6000); pp.wait_for_timeout(500)  # welcome message gone
+            pp.screenshot(path=SHOTS + '/14_privacy_phone.png'); pp.screenshot(path=SHOTS + '/14_privacy_phone_full.png', full_page=True)
+        pp.click('[data-action=back]'); pp.clock.run_for(200); pp.wait_for_timeout(100)
+        check(f'privacy ({role}): Back returns to My Profile', 'My Profile' in pp.inner_text('.topbar'))
+        c3.close()
+
     errs = [e for e in errors if 'supabase' not in e.lower() and 'ERR_FAILED' not in e and '504' not in e and 'Failed to load resource' not in e]
     check('no console errors', not errs, errs)
     browser.close()

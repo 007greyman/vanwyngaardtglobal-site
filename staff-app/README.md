@@ -130,6 +130,10 @@ Database setup: `supabase/sos_recce.sql` (then deploy `vwg-push`). **Privacy:** 
 where location is already allowed) shares the sender's live location automatically for 60 minutes; the staff
 privacy notice must say so.
 
+**Retention.** `supabase/live_share_retention.sql` adds the nightly job `vwg-live-share-purge`: live shares are
+deleted 90 days after they end, with their saved history (see the notes in the file). The staff privacy notice is
+in the app under **My Profile → Privacy**.
+
 ### Emergency services finder and route recce (build 32)
 
 **SOS & Emergency → Nearest A&E, police & fire** (also a home tile, and a button on each run-sheet movement):
